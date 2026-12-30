@@ -1,0 +1,727 @@
+#!/usr/bin/python3 -IB
+"""One Linux Slug installation, one SSH grant per Mac, independent pinned volumes."""
+import argparse
+import contextlib
+import fcntl
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import select
+import shutil
+import stat
+import struct
+import subprocess
+import sys
+import tarfile
+import tempfile
+import time
+import uuid
+
+LATEST = "https://github.com/ddegner/SlugApp/releases/latest/download/Slug-Server-"
+FILES = {"slug-server", "worker.oci", "image-id", "launch-linux.sh", "source-id"}
+SIGNATURE = {"SHA256SUMS", "SHA256SUMS.sig"}
+FRAME = 32 << 20
+
+
+class Refused(Exception):
+    pass
+
+
+def require(condition, reason):
+    if not condition:
+        raise Refused(reason)
+
+
+def run(*args, data=None, timeout=120, env=None):
+    return subprocess.check_output(args, input=data if data is not None else b"", timeout=timeout, env=env).decode().strip()
+
+
+def private(path):
+    info = path.lstat()
+    require(path.resolve(strict=True) == path and stat.S_ISDIR(info.st_mode)
+            and info.st_uid == os.getuid() and stat.S_IMODE(info.st_mode) == 0o700,
+            f"Expected a private directory at {path}.")
+    return path
+
+
+@contextlib.contextmanager
+def locked(directory, shared=False):
+    fd = os.open(private(directory), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        fcntl.flock(fd, (fcntl.LOCK_SH if shared else fcntl.LOCK_EX) | fcntl.LOCK_NB)
+        yield
+    finally:
+        os.close(fd)
+
+
+def atomic(path, value, mode=0o600):
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as f:
+        try:
+            os.fchmod(f.fileno(), mode)
+            f.write(value)
+            f.flush()
+            os.fsync(f.fileno())
+            os.replace(f.name, path)
+        finally:
+            Path(f.name).unlink(missing_ok=True)
+
+
+def version(value):
+    text, number = value["version"], value["build"]
+    require(isinstance(text, str) and re.fullmatch(r"(?:0|[1-9][0-9]{0,8})(?:\.(?:0|[1-9][0-9]{0,8})){2}", text)
+            and type(number) is int and 0 < number < 2**63, "Invalid Slug release version.")
+    return (*map(int, text.split(".")), number)
+
+
+def report(cli):
+    value = {"version": run(cli, "--version").removeprefix("Slug: Server "), "build": int(run(cli, "--build"))}
+    version(value)
+    return value
+
+
+def release_name(info):
+    return f"{info['version']}-{info['build']}"
+
+
+def automatic(old, candidate):
+    a, b = version(old), version(candidate)
+    if b <= a or b[-1] <= a[-1]:
+        return "current"
+    if a[:2] != b[:2]:
+        return "coordinate"
+    return "install"
+
+
+def digest(path):
+    h = hashlib.sha256()
+    with path.open("rb") as stream:
+        for part in iter(lambda: stream.read(1 << 20), b""):
+            h.update(part)
+    return h.hexdigest()
+
+
+def verified(folder, bootstrap=False, source_id=None):
+    """Authenticate every executable before even asking for its version."""
+    names = {p.name for p in folder.iterdir()}
+    require(names == FILES | SIGNATURE | {"slug-library"} or (bootstrap and names == FILES | SIGNATURE),
+            "Incomplete or unexpected Slug release.")
+    for name in names:
+        info = (folder / name).lstat()
+        require(stat.S_ISREG(info.st_mode) and 0 < info.st_size <= (65536 if name in SIGNATURE else 1 << 30),
+                "Invalid release file.")
+    manifest = (folder / "SHA256SUMS").read_bytes()
+    trust = Path.home() / ".config/slug-server/allowed_signers"
+    info = trust.lstat()
+    require(stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid() and not info.st_mode & 0o022,
+            "Check the independently provisioned release signing key.")
+    run("/usr/bin/ssh-keygen", "-Y", "verify", "-f", trust, "-I", "slug-server", "-n",
+        "slug-server-release", "-s", folder / "SHA256SUMS.sig", data=manifest)
+    expected = {f"{digest(folder / name)}  {name}" for name in names - SIGNATURE}
+    lines = manifest.decode("ascii").splitlines()
+    require(len(lines) == len(expected) and set(lines) == expected, "Release checksums do not match.")
+    signed_source = (folder / "source-id").read_text().strip()
+    require(re.fullmatch(r"[a-f0-9]{64}", signed_source), "Invalid release source ID.")
+    require(source_id is None or signed_source == source_id, "The signed source ID differs from the qualified source.")
+    return report(folder / "slug-server")
+
+
+def fetch(name, path, limit):
+    run("/usr/bin/curl", "--disable", "--fail", "--silent", "--show-error", "--location",
+        "--proto", "=https", "--proto-redir", "=https", "--max-time", "600", "--max-filesize", str(limit),
+        "--output", path, LATEST + name, timeout=615)
+    require(path.stat().st_size <= limit, "Oversize Slug release download.")
+
+
+def unpack(archive, folder, bootstrap=False):
+    # No extractall, links, paths, duplicate names or file modes from the network.
+    allowed = FILES | SIGNATURE | {"slug-library"}
+    total = 0
+    with tarfile.open(archive, "r|gz") as entries:
+        for member in entries:
+            total += member.size
+            require(member.name in allowed and member.isreg() and not member.issparse()
+                    and 0 < member.size and total <= 1 << 30, "Invalid Slug release archive.")
+            allowed.remove(member.name)
+            path = folder / member.name
+            with entries.extractfile(member) as source, path.open("xb") as f:
+                shutil.copyfileobj(source, f, 1 << 20)
+            path.chmod(0o700 if member.name in ("slug-server", "slug-library", "launch-linux.sh") else 0o600)
+    require(not allowed or (bootstrap and allowed == {"slug-library"}), "The release is incomplete.")
+
+
+def read_frame(stream, client=False):
+    def exactly(size):
+        data = bytearray()
+        while len(data) < size:
+            if client and not select.select([stream], [], [], 60)[0]:
+                raise EOFError
+            fragment = os.read(stream.fileno(), size - len(data))
+            if not fragment:
+                raise EOFError
+            data.extend(fragment)
+        return data
+
+    size, = struct.unpack(">I", exactly(4))
+    require(0 < size <= FRAME, "Invalid record length.")
+    return json.loads(exactly(size))
+
+
+def send(stream, obj):
+    data = json.dumps(obj, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode()
+    require(0 < len(data) <= FRAME, "Oversize Slug reply.")
+    buf = memoryview(struct.pack(">I", len(data)) + data)
+    while buf:
+        if not select.select([], [stream], [], 60)[1]:
+            raise EOFError
+        buf = buf[os.write(stream.fileno(), buf[:4096]):]
+
+
+class Worker:
+    """Only the signed launcher chooses the image, account, mounts and ACL bridge."""
+
+    def __init__(self, directory, flags, greeting):
+        self.visits = set()
+        self.process = subprocess.Popen([directory / "launch-linux.sh", *flags], stdin=subprocess.PIPE,
+                                        stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                        env={**os.environ, "SSH_ORIGINAL_COMMAND": "slug-server"})
+        try:
+            answer = self.ask(greeting)
+            if "failure" in answer:
+                raise Refused(answer["failure"]["_0"])
+            self.hello = answer["hello"]["_0"]
+            require(self.hello["root"] == (directory / "photo-id").read_text().strip(), "Wrong photo volume.")
+        except BaseException:
+            self.close()
+            raise
+
+    def ask(self, command):
+        send(self.process.stdin, command)
+        answer = read_frame(self.process.stdout)
+        self.used = time.monotonic()
+        return answer
+
+    def close(self):
+        self.process.stdin.close()
+        self.process.stdout.close()
+        self.process.wait()
+
+
+def with_drive(name, reply):
+    """Translate only archive-absolute fields. Photo-relative names and metadata stay byte-for-byte equivalent."""
+    kind, = reply
+    body = reply[kind]
+    value = body.get("_0")
+    if kind in ("folder", "treePage", "copyParent", "changes"):
+        value["path"].insert(0, name)
+    elif kind == "folderChildren":
+        body["path"].insert(0, name)
+    elif kind == "writeAccess" and body.get("changes"):
+        body["changes"]["path"].insert(0, name)
+    elif kind == "result":
+        for field, keys in (("copy", ["destination"]), ("folder", ["source", "destination", "opened"])):
+            if value.get(field):
+                for key in keys:
+                    if value[field].get(key) is not None:
+                        value[field][key].insert(0, name)
+    return reply
+
+
+def identifier(value):
+    require(isinstance(value, str) and len(value) == 36 and str(uuid.UUID(value)) == value.lower(), "Invalid ID.")
+    return value.upper()
+
+
+def split_path(path, names):
+    require(isinstance(path, list) and len(path) <= 64 and all(isinstance(p, str) for p in path),
+            "Invalid archive path.")
+    if not path:
+        return None, []
+    require(path[0] in names, "Unknown archive drive.")
+    return path[0], path[1:]
+
+
+class Session:
+    """The actual catalog worker owns the SSH grant and library-wide writer.
+    A visit keeps its own worker and issued IDs even when another visit changes drive.
+    """
+    def __init__(self, base, flags, stack, greeting):
+        self.base, self.flags, self.stack, self.greeting = base, flags, stack, greeting
+        self.names = read_config(base)
+        self.children = {}
+        self.visits = {}
+        self.active = None
+        self.root = Worker(base / "server", flags, greeting)
+        stack.callback(self.root.close)
+        self.writable = self.root.hello["writable"]
+
+    def worker(self, name):
+        if name is None:
+            return self.root
+        if name not in self.children:
+            directory = self.base / "drives" / name
+            flags = ["--shared-archive"] if "--shared-archive" in self.flags else []
+            try:
+                # A reader may be the first session to expand this drive. Keep it
+                # from claiming that drive's writer ahead of the catalog owner.
+                with contextlib.ExitStack() as block:
+                    if not self.writable:
+                        with contextlib.suppress(BlockingIOError):
+                            block.enter_context(locked(directory / "receipts"))
+                    child = Worker(directory, flags, self.greeting)
+            except (Refused, EOFError, OSError):
+                raise Refused(f"{name} is offline or the mounted drive has changed.") from None
+            self.stack.callback(child.close)
+            require(version(child.hello) == version(self.root.hello), "Inconsistent Slug workers.")
+            self.children[name] = child
+        return self.children[name]
+
+    def check(self):
+        # The real worker detects a revoked client even during a long visit to another drive.
+        if "ok" not in self.root.ask({"ping": {}}):
+            raise EOFError
+        for worker in self.children.values():
+            if time.monotonic() - worker.used > 20 and "ok" not in worker.ask({"ping": {}}):
+                raise EOFError
+
+    def request(self, cmd):
+        require(isinstance(cmd, dict) and len(cmd) == 1, "Invalid command.")
+        visit = None
+        inner = cmd
+        if "visit" in cmd:
+            visit = identifier(cmd["visit"]["id"])
+            inner = cmd["visit"]["request"]
+        require(isinstance(inner, dict) and len(inner) == 1, "Invalid request.")
+        kind, = inner
+        body = inner[kind]
+        require(isinstance(body, dict) and kind not in ("hello", "visit"), "Invalid command.")
+        current = self.visits.get(visit)
+        if kind == "releaseVisit":
+            require(visit is None, "Invalid release.")
+            key = identifier(body["id"]) if body.get("id") is not None else None
+            require(self.active is None or self.active[0] != key, "Finish the active job first.")
+            for worker in [self.root, *self.children.values()]:
+                if key in worker.visits:
+                    reply = worker.ask(cmd)
+                    if "ok" not in reply:
+                        return reply
+                    worker.visits.discard(key)
+            self.visits.pop(key, None)
+            return {"ok": {}}
+        listing = kind in ("list", "listTree")
+        if visit is not None and visit not in self.visits:
+            require(listing and len(self.visits) < 17, "Open the folder first.")
+        name = current
+        if listing or kind in ("watch", "folderInfo", "folderChildren", "copyParent"):
+            name, body["path"] = split_path(body["path"], self.names)
+            if kind in ("listTree", "folderInfo"):
+                require(name is not None, "Choose a drive first.")
+            if kind == "watch":
+                require(name == current, "Check the current folder only.")
+            if kind == "copyParent" and name is None:
+                return {"copyParent": {"_0": {"path": [], "children": self.names, "token": str(uuid.uuid4())}}}
+            if kind == "copyParent":
+                require(name == current, "Choose a destination on the same drive.")
+        if kind == "beginUpload":
+            drive, body["destination"] = split_path(body["destination"], self.names)
+            require(drive == current and drive is not None, "Open the destination drive before uploading.")
+        if kind == "beginFolder":
+            drive, body["source"] = split_path(body["source"], self.names)
+            base, body["base"] = split_path(body["base"], self.names)
+            require(current is not None and drive == current and base in (None, current) and body["source"],
+                    "Choose a folder within the open drive.")
+        if kind == "outcome":
+            job = identifier(body["job"])
+            matches = [drive for drive in self.names if
+                       (self.base / "drives" / drive / "receipts" / (job + ".json")).is_file()]
+            require(len(matches) <= 1, "Ambiguous job receipt.")
+            if matches:
+                name = matches[0]
+        if kind == "ping":
+            return {"ok": {}}
+        reads = {"list", "listTree", "folderInfo", "folderChildren", "watch", "camera", "marks", "fields",
+                 "previews", "listTrash", "checkExport", "download", "templateFacts", "reviewJPEG",
+                 "resumeHistory", "outcome", "copyParent"}
+        if name is None:
+            require(kind in ("list", "watch", "folderChildren", "listTrash", "resumeHistory", "outcome",
+                             "camera", "marks", "fields", "previews"), "Open an archive drive first.")
+        if self.active:
+            require(not (listing and visit == self.active[0]), "Finish the active job first.")
+            if kind not in reads:
+                require(kind in ("uploadChunk", "continueCopy", "continueTemplate") and
+                        (visit, name) == self.active[:2], "Finish the active job first.")
+        worker = self.worker(name)
+        if kind not in reads:
+            require(self.writable and worker.hello["writable"], "This session is read-only.")
+        if kind == "watch" and body.get("requestWriteAccess") and not self.writable and name:
+            # Keep the catalog writer authoritative even if this was the first session to browse a disk.
+            self.root.ask({"list": {"path": []}})
+            grant = self.root.ask({"watch": {"path": [], "priority": [], "requestWriteAccess": True}})
+            self.writable = "writeAccess" in grant
+        if kind in ("folderChildren", "folderInfo") and name != current:
+            # Sidebar disclosure never switches a visit or its photo IDs.
+            cmd = inner
+        if kind == "watch" and name:
+            body["requestWriteAccess"] = self.writable and not worker.hello["writable"]
+        reply = worker.ask(cmd)
+        if "failure" in reply:
+            return reply
+        if listing:
+            self.visits[visit] = name
+            worker.visits.add(visit)
+        if "writeAccess" in reply:
+            worker.hello["writable"] = True
+            if not name:
+                self.writable = True
+        if "copyProgress" in reply or "templateProgress" in reply:
+            progress = reply.get("copyProgress", reply.get("templateProgress"))["_0"]
+            self.active = (visit, name, progress["job"].upper())
+        elif "result" in reply and self.active and reply["result"]["_0"]["job"].upper() == self.active[2]:
+            self.active = None
+        return with_drive(name, reply) if name else reply
+
+
+def serve(base, flags):
+    require(os.environ.get("SSH_ORIGINAL_COMMAND") == "slug-server", "Invalid SSH command.")
+    with locked(base, shared=True), contextlib.ExitStack() as stack:
+        greeting = read_frame(sys.stdin, True)
+        require(isinstance(greeting, dict) and list(greeting) == ["hello"], "Connect before browsing.")
+        session = Session(base, flags, stack, greeting)
+        send(sys.stdout, {"hello": {"_0": session.root.hello}})
+        while True:
+            command = read_frame(sys.stdin, True)
+            session.check()
+            try:
+                reply = session.request(command)
+            except Refused as e:
+                reply = {"failure": {"_0": str(e)}}
+            send(sys.stdout, reply)
+
+
+def read_config(base):
+    names = json.loads((base / "server/library.json").read_bytes())
+    require(isinstance(names, list) and 0 < len(names) <= 32 and
+            all(valid_name(name) for name in names) and len(set(names)) == len(names),
+            "Check the configured drive names.")
+    return names
+
+
+def valid_name(name):
+    return isinstance(name, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9 ._-]{0,79}", name) and name == name.strip()
+
+
+def register(base, pairs, names):
+    cli = base / "server/bin/slug-server"
+    known = [(base / "drives" / n / "photo-root").read_text().strip() for n in names]
+    added = []
+    for pair in pairs:
+        name, sep, root = pair.partition("=")
+        path = Path(root)
+        require(sep and valid_name(name) and name.lower() not in {s.lower() for s in names + added},
+                "Use a unique drive name followed by = and an absolute folder path.")
+        require(path.is_absolute() and path != Path("/") and path.resolve(strict=True) == path
+                and not (path == base or path in base.parents or base in path.parents)
+                and not any(path == Path(p) or path in Path(p).parents or Path(p) in path.parents for p in known),
+                "Use separate, non-overlapping archive roots and private storage.")
+        known.append(root)
+        added.append(name)
+    require(len(known) <= 32, "At most 32 archive drives can be registered.")
+    with contextlib.ExitStack() as undo:
+        for name, path in zip(added, known[len(names):]):
+            directory = base / "drives" / name
+            require(not os.path.lexists(directory), "An existing drive registration needs review.")
+            run(cli, "share", "--install", directory, "--root", path)
+            undo.callback(shutil.rmtree, directory)
+            # The per-volume state contains no software, copies of grants, or update policy.
+            for entry in ("bin", "launch-linux.sh", "image-id"):
+                (directory / entry).symlink_to(Path("../../server") / entry)
+            ids = [(base / "drives" / item / "photo-id").read_text() for item in names + added if
+                   (base / "drives" / item / "photo-id").exists()]
+            require(len(set(ids)) == len(ids), "This volume is already registered.")
+            probe(directory, report(cli))
+            stub = base / "Library" / name
+            stub.mkdir(mode=0o700)
+            undo.callback(stub.rmdir)
+        atomic(base / "server/library.json", json.dumps(names + added).encode())
+        undo.pop_all()
+
+
+def probe(directory, expected):
+    with contextlib.closing(Worker(directory, [], {"hello": expected})) as worker:
+        require(version(worker.hello) == version(expected), "CLI and worker versions differ.")
+
+
+def check(base, expected=None):
+    cli = base / "server/bin/slug-server"
+    installed = report(cli)
+    require(expected is None or version(installed) == version(expected), "Installed release differs from the download.")
+    probe(base / "server", installed)
+    names = read_config(base)
+    require(set(os.listdir(base / "Library")) == set(names), "Drive catalog changed.")
+    for name in names:
+        directory = private(base / "drives" / name)
+        probe(directory, installed)
+        print(name, (directory / "photo-id").read_text().strip(), "online")
+    print("Slug Server", installed["version"], "build", installed["build"], "verified")
+
+
+def cache(base, release, expected):
+    dest = base / "releases" / release_name(expected)
+    if not dest.exists():
+        with tempfile.TemporaryDirectory(dir=dest.parent) as tmp:
+            stage = Path(tmp) / "release"
+            shutil.copytree(release, stage, symlinks=True)
+            stage.chmod(0o700)
+            require(verified(stage, bootstrap=True) == expected, "Cached release mismatch.")
+            os.rename(stage, dest)
+    require(verified(private(dest), bootstrap=True) == expected and
+            digest(dest / "SHA256SUMS") == digest(release / "SHA256SUMS"), "Conflicting cached release.")
+    return dest
+
+
+def setup(base, release, drives):
+    require(base.is_absolute() and base.resolve() == base and not os.path.lexists(base),
+            "Use a new absolute private installation directory.")
+    expected = verified(release, bootstrap=True)
+    base.mkdir(mode=0o700)
+    for name in ("releases", "Library", "drives"):
+        (base / name).mkdir(mode=0o700)
+    stored = cache(base, release, expected)
+    run(stored / "slug-server", "setup", "--root", base / "Library", "--install", base / "server",
+        "--from", stored, "--no-pair")
+    helper = base / "server/bin/slug-library"
+    if not (stored / "slug-library").exists():
+        # An operator can opt an existing signed worker into the new host tool.
+        # Only a signed library executable may replace this bootstrap copy.
+        atomic(helper, Path(__file__).read_bytes(), 0o700)
+    else:
+        require(digest(helper) == digest(stored / "slug-library"), "Library helper was not installed.")
+    register(base, drives, [])
+    check(base, expected)
+
+
+@contextlib.contextmanager
+def idle(base):
+    with locked(base), contextlib.ExitStack() as stack:
+        for name in read_config(base):
+            folder = private(base / "drives" / name)
+            stack.enter_context(locked(folder))
+            stack.enter_context(locked(folder / "receipts"))
+            require(not any((folder / "receipts").glob("*.progress")), f"Finish recovery on {name} first.")
+        server = base / "server"
+        # The native installer takes these same locks again during replacement.
+        for folder in (server, server / "receipts", server / "receipts/.clients"):
+            with locked(folder):
+                pass
+        require(not any((server / "receipts").glob("*.progress")), "Finish recovery before updating.")
+        yield
+
+
+def check_programs(server, release):
+    for name in ("slug-server", "launch-linux.sh", "image-id", "slug-library"):
+        if name == "slug-library" and not (release / name).exists():
+            continue  # The original signed releases predate the library helper.
+        installed = server / "bin" / name if name.startswith("slug-") else server / name
+        require(stat.S_ISREG(installed.lstat().st_mode) and digest(installed) == digest(release / name),
+                f"Installed {name} differs from the signed release.")
+
+
+def retained(base, name):
+    require(re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+-[0-9]+", name), "Expected VERSION-BUILD.")
+    folder = base / "releases" / name
+    require(folder.is_dir(), "The requested rollback package is missing.")
+    old = verified(private(folder), bootstrap=True)
+    require(release_name(old) == name, "Retained release and directory disagree.")
+    check_programs(base / "server", folder)
+    return old
+
+
+def activate(base, candidate, expected, old, check_only=False):
+    with idle(base):
+        server = base / "server"
+        fallback = base / "releases" / release_name(old)
+        retained(base, release_name(old))
+        check(base, old)
+        print(f"Verified {release_name(old)} → {release_name(expected)}. Rollback package: {fallback}", flush=True)
+        if check_only:
+            print("Preflight complete. Installed software unchanged.")
+            return
+        previous = (server / "bin/slug-library").read_bytes()
+        env = dict(os.environ, SLUG_LIBRARY_UPDATE=str(server))
+        try:
+            run(candidate / "slug-server", "update", "--install", server, "--from", candidate, env=env)
+            check_programs(server, candidate)
+            if not (candidate / "slug-library").exists():
+                require((server / "bin/slug-library").read_bytes() == previous, "The host tool changed unexpectedly.")
+            # Run the newly installed code. The parent retains the exclusive session lock.
+            run(server / "bin/slug-library", "check", "--install", base)
+            check(base, expected)
+        except BaseException:
+            try:
+                run(fallback / "slug-server", "update", "--install", server, "--from", fallback, env=env)
+                atomic(server / "bin/slug-library", previous, 0o700)
+                check_programs(server, fallback)
+                check(base, old)
+            except BaseException as error:
+                raise Refused(f"Rollback could not be verified. Check {fallback} and {server} before retrying.") from error
+            print(f"Restored and verified {release_name(old)}.", file=sys.stderr)
+            raise
+
+
+def update(base, source=None, scheduled=False, *, current=None, target=None, source_id=None,
+           rollback=False, check_only=False):
+    pinned = any((current is not None, target is not None, source_id is not None, rollback, check_only))
+    if pinned:
+        require(source and current and target and source_id and not scheduled,
+                "Use --from, --current, --target and --source-id together for a coordinated release.")
+    require(not (scheduled and source), "A scheduled check must use the public release.")
+    with locked(base / "releases"):
+        stamp = base / "last-check"
+        if scheduled and stamp.exists() and 0 <= time.time() - stamp.stat().st_mtime < 86400:
+            return
+        # For a pinned operation authenticate the installed CLI before executing it.
+        old = retained(base, current) if pinned else report(base / "server/bin/slug-server")
+        last = base / "releases" / release_name(old)
+        bootstrap = not (last / "slug-library").exists()
+        with tempfile.TemporaryDirectory(dir=base) as tmp:
+            tmp = Path(tmp)
+            if source is None:
+                fetch("version.json", tmp / "version", 4096)
+                advisory = json.loads((tmp / "version").read_bytes())
+                action = automatic(old, advisory)
+                if action != "install":
+                    print("Coordinate this upgrade with the Mac apps." if action == "coordinate"
+                          else "No newer compatible release.")
+                    atomic(stamp, (action + "\n").encode())
+                    return
+                with idle(base):
+                    pass  # Busy sessions can wait until the next timer tick before downloading.
+                arch = {"aarch64": "arm64", "x86_64": "amd64"}[os.uname().machine]
+                fetch(f"linux-{arch}.tar.gz", tmp / "archive", 1 << 30)
+                source = tmp / "release"
+                source.mkdir(mode=0o700)
+                unpack(tmp / "archive", source, bootstrap)
+                expected = verified(source, bootstrap)
+                require(version(expected) == version(advisory) and automatic(old, expected) == "install",
+                        "Signed release and advisory disagree.")
+            else:
+                require(source.resolve(strict=True) == source, "Use the absolute release directory without links.")
+                expected = verified(source, bootstrap or rollback, source_id)
+                if pinned:
+                    require(release_name(expected) == target, "The signed release is not the requested target.")
+                    if rollback:
+                        require(version(expected) < version(old) and expected["build"] < old["build"]
+                                and source == base / "releases" / target, "Roll back only to a retained older release.")
+                    else:
+                        require(version(expected) > version(old) and expected["build"] > old["build"],
+                                "Expected a newer build. Use --rollback to restore a retained release.")
+                else:
+                    require(expected == old or automatic(old, expected) == "install",
+                            "Coordinate this release using --current, --target and --source-id.")
+            if check_only:
+                return activate(base, source, expected, old, check_only=True)
+            candidate = cache(base, source, expected)
+            if pinned:
+                require((candidate / "source-id").read_text().strip() == source_id, "Cached source ID changed.")
+            activate(base, candidate, expected, old)
+            atomic(stamp, b"installed\n")
+
+
+def timer(base, enabled):
+    directory = Path.home() / ".config/systemd/user"
+    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+    require(re.fullmatch(r"/[A-Za-z0-9/_. -]+", str(base)), "Choose an installation path suitable for systemd.")
+    name = "slug-library-" + hashlib.sha256(os.fsencode(base)).hexdigest()[:12]
+    unit = directory / (name + ".service")
+    schedule = directory / (name + ".timer")
+    if enabled:
+        atomic(unit, f"""[Unit]
+Description=Check Slug Server for signed compatible updates
+[Service]
+Type=oneshot
+UMask=0077
+ExecStart="{base}/server/bin/slug-library" update --install "{base}" --scheduled
+TimeoutStartSec=25min
+""".encode())
+        atomic(schedule, f"""[Unit]
+Description=Check Slug Server daily and retry a busy library
+[Timer]
+OnStartupSec=3min
+OnUnitActiveSec=15min
+RandomizedDelaySec=90
+[Install]
+WantedBy=timers.target
+""".encode())
+        run("/usr/bin/systemctl", "--user", "daemon-reload")
+        run("/usr/bin/systemctl", "--user", "enable", "--now", schedule.name)
+        run("/usr/bin/systemctl", "--user", "is-active", schedule.name)
+    else:
+        run("/usr/bin/systemctl", "--user", "disable", "--now", schedule.name)
+    print(schedule.name, "enabled" if enabled else "disabled")
+
+
+def main(args):
+    os.umask(0o077)
+    require(os.geteuid() != 0 and sys.platform == "linux", "Run as the ordinary Linux serving account.")
+    # A paired SSH command can only enter the session handler.
+    if args and args[0] in ("--client", "--shared-archive", "serve"):
+        flags = args[1:] if args[0] == "serve" else args
+        rest = flags[1:] if flags[:1] == ["--shared-archive"] else flags
+        require((not rest and args[0] == "serve") or
+                (len(rest) == 2 and rest[0] == "--client" and identifier(rest[1]) == rest[1]), "Invalid grant.")
+        return serve(Path(__file__).resolve().parents[2], flags)
+    parser = argparse.ArgumentParser(description=__doc__)
+    modes = parser.add_subparsers(required=True, dest="action")
+    for name in ("setup", "add-drive", "check", "update", "automatic"):
+        sub = modes.add_parser(name)
+        sub.add_argument("--install", type=Path, required=True)
+        if name in ("setup", "add-drive"):
+            sub.add_argument("--drive", required=True, action="append", metavar="NAME=/mount/point")
+        if name in ("setup", "update"):
+            sub.add_argument("--from", dest="source", type=Path, required=name == "setup")
+        if name == "update":
+            sub.add_argument("--scheduled", action="store_true")
+            sub.add_argument("--current", metavar="VERSION-BUILD", help="Expected installed release")
+            sub.add_argument("--target", metavar="VERSION-BUILD", help="Coordinated release to install")
+            sub.add_argument("--source-id", metavar="SHA256", help="Expected ID from the qualified source checkout")
+            sub.add_argument("--check-only", action="store_true", help="Verify both releases and idle drives without activating")
+            sub.add_argument("--rollback", action="store_true", help="Restore a retained, signed older release")
+        if name == "automatic":
+            sub.add_argument("state", choices=("on", "off"))
+    options = parser.parse_args(args)
+    base = options.install
+    if options.action == "setup":
+        return setup(base, options.source, options.drive)
+    private(base)
+    if options.action == "add-drive":
+        with idle(base):
+            register(base, options.drive, read_config(base))
+    elif options.action == "check":
+        check(base)
+    elif options.action == "update":
+        try:
+            update(base, options.source, options.scheduled, current=options.current, target=options.target,
+                   source_id=options.source_id, rollback=options.rollback, check_only=options.check_only)
+        except BlockingIOError:
+            if not options.scheduled:
+                raise Refused("Library busy. Close all connections and finish saves first.")
+            print("Library busy. Retrying when idle.")
+    elif options.action == "automatic":
+        timer(base, options.state == "on")
+
+
+if __name__ == "__main__":
+    try:
+        main(sys.argv[1:])
+    except (EOFError, BrokenPipeError):
+        if not os.environ.get("SSH_ORIGINAL_COMMAND"):
+            sys.exit("The Slug worker disconnected before verification.")
+    except (Refused, ValueError, KeyError, TypeError, OSError, subprocess.SubprocessError, tarfile.TarError) as error:
+        if os.environ.get("SSH_ORIGINAL_COMMAND"):
+            with contextlib.suppress(OSError, EOFError):
+                send(sys.stdout, {"failure": {"_0": str(error) if isinstance(error, Refused) else "Library unavailable."}})
+        else:
+            print(error, file=sys.stderr)
+        sys.exit(1)
+

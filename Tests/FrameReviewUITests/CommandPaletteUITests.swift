@@ -3,6 +3,19 @@ import XCTest
 
 @MainActor
 final class CommandPaletteUITests: XCTestCase {
+    func testQuitFromStartupWithSearchFocused() async throws {
+        let fixture = try ReviewUIFixture()
+        defer { fixture.stop() }
+        let app = fixture.app
+        app.launch()
+        let search = app.textFields["commandPaletteSearch"].firstMatch
+        try await fixture.wait { search.isHittable }
+        app.typeText("Log")
+        try await fixture.wait { self.result("showLog", in: app).exists }
+        app.typeKey("q", modifierFlags: .command)
+        try await fixture.wait { app.state == .notRunning }
+    }
+
     func testLaunchShowsOpenFolderAndIngestAndShortcutTogglesPalette() async throws {
         let fixture = try ReviewUIFixture()
         defer { fixture.stop() }

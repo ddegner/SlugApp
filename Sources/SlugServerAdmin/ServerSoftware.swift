@@ -86,8 +86,17 @@ extension ServerShare {
         defer { if !keepBackups { try? fm.removeItem(atPath: staging) } }
         let sums = try Self.verifiedManifest(from: root, staging: staging)
         #if os(Linux)
-        let inputs = [("slug-server", "bin/slug-server"), (Self.launcher, Self.launcher), ("image-id", "image-id"),
+        var inputs = [("slug-server", "bin/slug-server"), (Self.launcher, Self.launcher), ("image-id", "image-id"),
                       ("worker.oci", "")]
+        let library = Self.exists(installation + "/library.json")
+        if library && ProcessInfo.processInfo.environment["SLUG_LIBRARY_UPDATE"] != installation {
+            throw ShareError("Use slug-server library update with the library directory so every drive can be checked.")
+        }
+        if sums.contains(where: { $0.hasSuffix("  slug-library") }) {
+            inputs.append(("slug-library", "bin/slug-library"))
+        } else if library {
+            throw ShareError("This release does not include the library tool.")
+        }
         #else
         let inputs = [("slug-server", "bin/slug-server"), (Self.launcher, Self.launcher), ("slug-server-worker", "slug-server")]
         #endif

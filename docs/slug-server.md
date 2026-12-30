@@ -6,6 +6,8 @@
 2. Choose a paired server. Slug checks the live connection and lists the folders it shares. Click a subfolder or enter a path relative to the shared folder and click **Browse**. Use `/` for the shared folder itself.
 3. Choose a sidebar name and click **Add Folder**. If the folder is already saved, **Open Folder** takes you there. You can also right-click a subfolder and choose **Add to Remote**.
 
+For a server with several drives, add `/` once to see them together. Each drive opens like a folder. You can also save a shortcut straight to a shoot. Open a drive before including subfolders or using Get Info. A copy or move within the server must stay on one drive. An offline drive remains listed, so you can try it again after it is mounted.
+
 A shortcut opens directly at the chosen folder. Its path in both windows starts there. Right-click a sidebar row or a folder in the path bar and choose **Copy Full Folder Path**. The copy starts at the share’s root. You can paste it into **Add Server Folder** for the same server. **Remove from Sidebar** forgets only the shortcut. The files, paired account and other shortcuts stay intact. **File → Open Slug Server…** opens the current or first saved location, or offers to add one if the list is empty.
 
 ## Add another server

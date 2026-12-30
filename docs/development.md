@@ -47,15 +47,17 @@ The [server check](design-reference.md#slug-server) accepts any two patches of t
 
 ## Build and test
 
+Run one local Slug build at a time. The Swift, model, UI and update test runners and Mac server builder share a [per-user build lock](../tools/with-build-lock) across checkouts and temporary directories. For a direct build, prefix the command with `tools/with-build-lock` as shown below. A waiting command starts when the previous command exits, even on failure. Each build keeps its own compiler settings. Builds started in the Xcode interface or with bare commands bypass the lock.
+
 Edit [Config/Version.xcconfig](../Config/Version.xcconfig) to change the app name, subhead, About text, version, or build number. The app and its RAW preview service share the version settings.
 
 ```sh
-xcodebuild -project SlugApp.xcodeproj -scheme SlugApp -configuration Release \
+tools/with-build-lock xcodebuild -project SlugApp.xcodeproj -scheme SlugApp -configuration Release \
   -derivedDataPath Build/DerivedData CONFIGURATION_BUILD_DIR="$PWD/Build/Release" build
 tools/qualification/run-tests.sh
 ```
 
-The [Swift test runner](../tools/qualification/run-tests.sh) removes its build and temporary files on exit. Pass `--filter SuiteName` for a targeted run. Direct `swift test --no-parallel` also cleans up test fixtures and preferences on normal process exit, but keeps SwiftPM’s incremental build.
+The [Swift test runner](../tools/qualification/run-tests.sh) removes its build and temporary files on exit. Pass `--filter SuiteName` for a targeted run.
 
 For desktop UI tests, use [`tools/qualification/run-ui-tests.sh`](../tools/qualification/README.md#automated-checks). It runs the test app outside Documents and discards the result bundle by default. Set `SLUG_UI_RESULT_BUNDLE` to a new `.xcresult` path to keep screenshots or failure details.
 
@@ -72,7 +74,7 @@ Format smoke tests covered Sony a7 III ARW, Canon EOS R CR3, Nikon Z 6 NEF, Fuji
 Use **SlugApp / Release** for the Mac App Store. This target has no Sparkle dependency, setup action, installer entitlement or update controls. It also remains the default local build. Use **SlugGitHub / GitHub** for direct distribution. Keep their product directories separate.
 
 ~~~sh
-xcodebuild -project SlugApp.xcodeproj -scheme SlugGitHub -configuration GitHub \
+tools/with-build-lock xcodebuild -project SlugApp.xcodeproj -scheme SlugGitHub -configuration GitHub \
   -derivedDataPath Build/GitHubDerivedData build
 tools/qualification/run-update-tests.sh
 ~~~
@@ -107,7 +109,7 @@ Distribute the public key and fingerprint independently. Follow [Linux signature
 
 Use the **SlugGitHub** archive. Sign and notarize Slug and staple the app ticket before creating the ZIP. Use `ditto -c -k --sequesterRsrc --keepParent "$APP" "$APP_ZIP"` to preserve the framework links. Use the package and signed, unpacked Linux release directories from the same revision. Use an independently trusted allowed_signers file. Prepare the complete set locally first.
 
-The release signer uses the Sparkle Keychain account `com.degner.framereview.github`. Keep a secure backup of this key outside the checkout and CI. On a new signing Mac, restore the same key with Sparkle’s [key management tools](https://sparkle-project.org/documentation/#3-seal-your-updates-for-security). Check the public key with `Build/Sparkle/bin/generate_keys --account com.degner.framereview.github -p`. The publisher requires a match with the key embedded in the app. A lost key prevents existing clients from accepting automatic updates.
+The release signer uses the Sparkle login Keychain account `com.degner.framereview.github`. The signing key owner should keep an encrypted offline recovery copy using Sparkle’s [key management tools](https://sparkle-project.org/documentation/#3-seal-your-updates-for-security). Write directly to an encrypted volume, keep its unlock secret separately and keep private material out of the checkout, CI, chat and logs. Test recovery in an isolated account on a trusted Mac. Compare `Build/Sparkle/bin/generate_keys --account com.degner.framereview.github -p` with the shipping app’s `SUPublicEDKey` before relying on the backup. The publisher requires a match. Losing the key may require a coordinated key rotation.
 
 ~~~sh
 python3 -IB tools/publish-release.py "$TAG" "$APP_ZIP" --notes-file release-notes.md \
@@ -120,3 +122,5 @@ The publisher checks the Mac app and RAW service versions, the package ticket an
 The publisher signs the final ZIP and the appcast. Each appcast points to that tag’s ZIP. Clients read `releases/latest/download/appcast.xml` and compare `CFBundleVersion`. Leave stable releases on Sparkle’s default channel. `--prerelease` marks both the GitHub release and its appcast entry (channel `beta`). The current client subscribes only to stable releases. A future beta client will need a feed that includes prereleases.
 
 Only run without --prepare-only when ready to upload with the authenticated GitHub CLI. Use --draft to leave the verified files in a draft. Use --target for the build commit when creating a missing tag and --prerelease for a prerelease. With no draft option the publisher publishes after verifying all uploads. Resume an interrupted upload with the same command and signed artifacts. Preserve the stable filenames used by the download links.
+
+After GitHub accepts draft creation, the publisher rechecks a missing listing after 1, 2 and 4 seconds and reports each wait. If the draft is still absent, inspect GitHub Releases before resuming. The publisher never repeats the create in that run. API errors, conflicting releases, uploads and publication failures stop immediately.

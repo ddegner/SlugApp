@@ -42,7 +42,12 @@ package struct ServerPairing {
     private let keys: String
     private var grants: String { path + "/receipts/.clients" }
     private var setting: String { path + "/authorized-keys-path" }
-    private var launcher: String { path + "/" + ServerShare.launcher }
+    private var launcher: String {
+        #if os(Linux)
+        if ServerShare.exists(path + "/library.json") { return path + "/bin/slug-library" }
+        #endif
+        return path + "/" + ServerShare.launcher
+    }
 
     package init(installation: String, authorizedKeys: String? = nil) throws {
         path = try ServerShare.privateFolder(installation)

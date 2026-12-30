@@ -8,6 +8,19 @@ import CSlugBuild
 if CommandLine.arguments.dropFirst().first == "--launch-podman" {
     exit(slug_launch_podman(CommandLine.unsafeArgv.advanced(by: 1)))
 }
+if CommandLine.arguments.dropFirst().first == "library" {
+    let tool = Process()
+    tool.executableURL = Bundle.main.executableURL?.deletingLastPathComponent().appendingPathComponent("slug-library")
+    tool.arguments = Array(CommandLine.arguments.dropFirst(2))
+    do {
+        try tool.run()
+        tool.waitUntilExit()
+        exit(tool.terminationStatus)
+    } catch {
+        FileHandle.standardError.write(Data("Install the Linux library tool from the verified release.\n".utf8))
+        exit(1)
+    }
+}
 #endif
 
 let help = """
@@ -29,8 +42,8 @@ paths. Pair now, or press Return to pair later. For unattended setup use
 --no-pair or pass --key with an Ed25519 public key or its .pub file.
 Pairing options include --name NAME, --host HOST, --port PORT, --host-key FILE.pub,
 --authorized-keys PATH and, on Linux, --shared-archive for this client.
-Use a separate private installation for each photo folder. Unshare keeps
-the photos, settings and recovery records. Share enables the folder again.
+On Linux, use slug-server library --help to serve several drives as one
+library. Unshare keeps photos, settings and recovery records.
 """
 
 func prompt(_ message: String) -> String {

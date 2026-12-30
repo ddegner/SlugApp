@@ -15,6 +15,7 @@ import subprocess
 import sys
 import tempfile
 import tarfile
+import time
 import zipfile
 
 
@@ -102,7 +103,7 @@ def verify_server_files(folder, names):
     if files["source-id"].read_text().strip() != source:
         raise ValueError("Server sources differ from the qualified release.")
     for name in names:
-        if name.startswith("launch-") and sha256(files[name]) != sha256(SERVER / name):
+        if (name.startswith("launch-") or name == "slug-library") and sha256(files[name]) != sha256(SERVER / name):
             raise ValueError("The packaged launcher differs from this checkout.")
     return files
 
@@ -125,7 +126,7 @@ def verify_mac_server(folder):
 
 
 def verify_linux_server(folder, arch, signers):
-    files = verify_server_files(folder, ["slug-server", "worker.oci", "image-id", "launch-linux.sh", "source-id"])
+    files = verify_server_files(folder, ["slug-server", "worker.oci", "image-id", "launch-linux.sh", "slug-library", "source-id"])
     subprocess.run(["ssh-keygen", "-Y", "verify", "-f", signers, "-I", "slug-server", "-n", "slug-server-release",
                     "-s", files["SHA256SUMS.sig"]], input=files["SHA256SUMS"].read_bytes(), check=True)
     with files["slug-server"].open("rb") as stream:
@@ -236,9 +237,21 @@ def create_draft(args):
     if args.prerelease:
         command.append("--prerelease")
     gh(*command)
+    # A successful create can precede the draft appearing in the release list.
+    # Only repeat the read, and only when the list actually omitted this tag.
     release = find_release(args.tag)
-    if release is None or not release["draft"]:
-        raise ValueError(f"Could not find the new GitHub draft for {args.tag}.")
+    for delay in (1, 2, 4):
+        if release is not None:
+            break
+        print(f"GitHub accepted the draft for {args.tag} but it isn't listed yet. "
+              f"Checking again in {delay}s.", file=sys.stderr, flush=True)
+        time.sleep(delay)
+        release = find_release(args.tag)
+    if release is None:
+        raise ValueError(f"GitHub accepted {args.tag} but the draft is still missing from the list. "
+                         "Check Releases before resuming. No second draft was requested.")
+    if not release["draft"]:
+        raise ValueError(f"The new release for {args.tag} is already public.")
     return release
 
 

@@ -47,9 +47,10 @@ jobs:
           pin="$(cat "$stage/release/image-id")"
           python3 -IB tools/slug-server/check-shared-archive.py "$pin" "$stage/sample.jpg"
           python3 -IB tools/qualification/slug-install-check.py "$pin" "$stage/sample.jpg" --admin "$stage/release/slug-server"
+          python3 -IB tools/qualification/slug-library-check.py "$stage/release" "$stage/sample.jpg"
           # Keep executable modes in the artifact. No signing key or test signature leaves the runner.
           tar -C "$stage/release" -czf "$RUNNER_TEMP/unsigned-${{ matrix.arch }}.tar.gz" \
-            slug-server worker.oci image-id source-id launch-linux.sh SHA256SUMS
+            slug-server worker.oci image-id source-id launch-linux.sh slug-library SHA256SUMS
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: unsigned-server-${{ matrix.arch }}

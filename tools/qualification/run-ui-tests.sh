@@ -30,7 +30,7 @@ fi
 rsync -a --exclude=xcuserdata Config Examples SlugApp.xcodeproj Package.swift \
     Sources Tests ThirdParty tools "$stage/Source/"
 cd "$stage/Source"
-xcodebuild -project SlugApp.xcodeproj -scheme SlugAppUITests \
+tools/with-build-lock xcodebuild -project SlugApp.xcodeproj -scheme SlugAppUITests \
     -configuration "${CONFIGURATION:-Release}" -destination 'platform=macOS' \
     -derivedDataPath "$stage/DerivedData" -resultBundlePath "$result" \
     -parallel-testing-enabled NO "$@" test

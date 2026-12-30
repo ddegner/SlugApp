@@ -14,7 +14,7 @@ case "$(uname -s)" in
   Darwin)
     : "${SIGNING_IDENTITY:?Set SIGNING_IDENTITY to the Developer ID Application certificate fingerprint}"
     for product in slug-server slug-server-worker; do
-      swift build --manifest-cache none -c release --product "$product" --scratch-path "$stage/build"
+      tools/with-build-lock swift build --manifest-cache none -c release --product "$product" --scratch-path "$stage/build"
       cp "$stage/build/release/$product" "$stage/release/"
     done
     cp tools/slug-server/launch-macos.sh "$stage/release/"
@@ -41,11 +41,11 @@ case "$(uname -s)" in
     pin="${pin#sha256:}"
     [[ "$pin" =~ ^[0-9a-f]{64}$ ]]
     podman --remote=false save --format oci-archive --output "$stage/release/worker.oci" "$pin"
-    cp tools/slug-server/launch-linux.sh "$stage/release/"
+    cp tools/slug-server/launch-linux.sh tools/slug-server/slug-library "$stage/release/"
     cd "$stage/release"
     printf 'sha256:%s\n' "$pin" > image-id
     printf '%s\n' "$source_id" > source-id
-    sha256sum slug-server worker.oci image-id launch-linux.sh source-id > SHA256SUMS
+    sha256sum slug-server worker.oci image-id launch-linux.sh slug-library source-id > SHA256SUMS
     if [[ -n "${SLUG_SIGNING_KEY:-}" ]]; then
       ssh-keygen -Y sign -f "$SLUG_SIGNING_KEY" -n slug-server-release SHA256SUMS
     else

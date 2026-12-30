@@ -1,6 +1,6 @@
 # Operating Slug Server
 
-Start with the [one-page setup guide](../tools/slug-server/README.md). All administration happens on the host. SSH starts one worker on demand. Only the selected folder and private state are writable archive mounts. There’s no separate Slug login or web service.
+Start with the [one-page setup guide](../tools/slug-server/README.md). All administration happens on the host. SSH starts workers on demand. Each worker can access its approved folder and private state.
 
 ## Verify a Mac download
 
@@ -28,6 +28,42 @@ sha256sum --check --strict SHA256SUMS
 ~~~
 
 Expect a good signature for `slug-server` and an OK for each file including `slug-server`, `launch-linux.sh`, `worker.oci` and `image-id`. Setup verifies the signed manifest again, loads the image and checks its platform and full ID. The worker never contacts a registry. See [OpenSSH signature verification](https://man.openbsd.org/ssh-keygen) and [Podman’s user namespace and bind options](https://docs.podman.io/en/latest/markdown/podman-run.1.html). Rootless mode avoids giving the serving account [root-level Docker access](https://docs.docker.com/engine/install/linux-postinstall/).
+
+## Linux libraries
+
+Use [multi-drive setup](../tools/slug-server/README.md#share-multiple-linux-drives) to give a Mac one verified root and one key for several volumes. Name only the intended drives. The host never adds a newly attached disk on its own. Registering a whole drive exposes all its ordinary folders, including non-photo folders. Hidden Slug data, symbolic links and nested mounts keep the usual worker protections. Each drive keeps its own volume identifier, writer lock, Trash and receipts under the same installation. Back up the complete library directory as well as the photos.
+
+Use `$LIB/server` as the installation path for pair, revoke, status and unshare. Use `$LIB` for library commands. To migrate existing shares, finish pending work, save recovery state and disconnect every client. Retire the old launch commands before allowing access to the same folders through the library. Preserve the former roots and journals together for recovery. Confirm the new library identity and update saved shortcuts. Never copy old receipts into a new root.
+
+With automatic updates enabled, the user timer checks the stable GitHub release daily and retries a busy library about every 15 minutes. An open connection, a writer or an unfinished save defers installation. The advisory supplies a version hint. The host verifies the signed manifest, the exact files, the build and the native worker image. Only increasing builds on the same major and minor line can install automatically. A larger upgrade requires coordinating the Mac apps first. Use `systemctl --user list-timers 'slug-library-*'` and `journalctl --user -u 'slug-library-*'` to check the timer and its last decision.
+
+For a manual check and compatible update, run `"$ADMIN" library update --install "$LIB"`. For a larger upgrade, coordinate the Mac apps first. Finish jobs, check backups and recovery, disconnect clients and pause the timer if enabled. Run the following commands on Linux as the serving account. Set `TOOL` to the trusted `slug-library` tool from the verified release. A bootstrap installation may have a CLI that predates `library`.
+
+Set `CURRENT` and `TARGET` to the approved version and build joined by a hyphen, such as `0.5.0-87`. Use the absolute path to the unpacked release for `RELEASE`. Obtain `SOURCE_ID` independently from the qualified checkout with `python3 -IB tools/slug-server/source-id.py | cut -d' ' -f1`. Save the current release's source ID as `PREVIOUS_SOURCE_ID` for rollback.
+
+~~~sh
+upgrade=("$TOOL" update --install "$LIB" --from "$RELEASE"
+         --current "$CURRENT" --target "$TARGET" --source-id "$SOURCE_ID")
+"${upgrade[@]}" --check-only
+~~~
+
+Review the current and target builds and retained rollback path. Proceed only after a successful preflight. Activation repeats these checks under the library lock.
+
+~~~sh
+"${upgrade[@]}"
+"$TOOL" check --install "$LIB"
+~~~
+
+Verify a paired Mac can reconnect, browse each drive and open a preview. Re-enable the timer only when the coordinated versions work together. If verification fails during activation, the tool tries to restore the previous software and checks each drive. If recovery cannot be verified, leave the timer off and inspect the reported recovery paths before trying again.
+
+To reverse a completed upgrade after disconnecting the Macs, use the retained signed release and its original source ID. Keep the same shell variables from the upgrade. Add `--check-only` for a preflight.
+
+~~~sh
+"$TOOL" update --install "$LIB" --from "$LIB/releases/$CURRENT" --rollback \
+  --current "$TARGET" --target "$CURRENT" --source-id "$PREVIOUS_SOURCE_ID"
+~~~
+
+The release switch preserves volume registrations, grants, photographs and receipts. It cannot reverse edits made with the newer software. Check recovery compatibility before rolling back across release series.
 
 ## Manual installation
 
@@ -71,7 +107,7 @@ On 0.3, reconnect the same volume at the same path. Its device number can change
 
 The [Linux workflow](../.github/workflows/slug-server-linux.yml) schedules both architectures for a rebuild every Monday. The maintainer can also start a rebuild immediately for a security fix. Review Swift base image digests, Ubuntu advisories, libvips, LibRaw, HEIF and other decoder updates weekly and whenever an advisory affects the image. Refresh both pinned bases as needed. Rebuild from fresh package indexes, qualify on both architectures, increment the patch and build for a compatible fix, sign, and publish the affected versions and remediation in the release notes. A CI artifact is unsigned until the maintainer signs it. Release instructions are in [development](development.md#publish-a-github-release).
 
-Check `status` regularly and after an advisory. Updates are explicit. Back up receipts and photos, keep the previous signed package or Linux archive and image, resolve unfinished jobs and disconnect every Mac. Verify the new download as above. For compatible patches run the installed command with the unpacked release path.
+For a single-folder installation, check `status` regularly and after an advisory. Updates are explicit. Back up receipts and photos, keep the previous signed package or Linux archive and image, resolve unfinished jobs and disconnect every Mac. Verify the new download as above. For compatible patches run the installed command with the unpacked release path.
 
 ~~~sh
 "$ADMIN" update --install "$INSTALL" --from "$NEXT_RELEASE"

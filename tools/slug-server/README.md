@@ -18,6 +18,24 @@ Choose the matching version from [Slug releases](https://github.com/ddegner/Slug
 
 Enter the full photo folder path, then a new private installation folder outside it. Use one installation per share. Add `--host ADDRESS --port 2222` if the Mac needs a different address or SSH port. IPv6 works. Setup leaves SSH and firewall settings alone.
 
+## Share multiple Linux drives
+
+Use a verified Linux release that includes `slug-library`, Python 3.9 or later, curl and a systemd user session. One pairing grants access to every ordinary folder on the registered drives. Use a new private path outside the archive. From the verified release directory, run
+
+~~~sh
+LIB="$HOME/SlugLibrary"
+./slug-server library setup --install "$LIB" --from "$PWD" \
+  --drive "Originals=/srv/originals" --drive "Recent work=/srv/recent"
+ADMIN="$LIB/server/bin/slug-server"
+"$ADMIN" library check --install "$LIB"
+"$ADMIN" pair --install "$LIB/server" --name "Studio Mac"
+"$ADMIN" library automatic --install "$LIB" on
+~~~
+
+Pair once per Mac. Add `/` to the sidebar for all drives. Add a later drive while disconnected with `"$ADMIN" library add-drive --install "$LIB" --drive "Older work=/srv/older"`. Already paired Macs get access to it. Mount each registered drive at its original path. The worker verifies the volume and folder identity before use. A missing or replaced drive reports offline when opened. Other drives remain available.
+
+The last command opts into [automatic patch updates](../../docs/slug-server-operations.md#linux-libraries). Use `off` to disable them. Keep the systemd user manager running between logins if this server must update unattended.
+
 ## Pair a Mac
 
 1. Copy the whole `slug-server-v1` line. On the Mac choose **File → Add Server Folder… → New Slug Server… → Paste Server Details**. Compare the host fingerprint with the owner over a trusted channel.

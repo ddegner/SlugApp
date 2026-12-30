@@ -9,7 +9,7 @@ The project includes a Release command-line benchmark for folder discovery and d
 Run these commands from the project directory.
 
 ```sh
-swift build -c release --product FrameReviewBenchmark
+tools/with-build-lock swift build -c release --product FrameReviewBenchmark
 benchmark="$(swift build -c release --show-bin-path)/FrameReviewBenchmark"
 fixtures="$(mktemp -d /private/tmp/frame-review-benchmark.XXXXXX)"
 "$benchmark" generate "$fixtures/working-2000" 2000

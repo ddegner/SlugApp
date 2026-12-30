@@ -30,7 +30,7 @@ See [worker qualification](#worker-qualification) for the camera suite and the p
     trap 'rm -rf "$run"' EXIT
     export TMPDIR="$run/" SLUG_TEST_ROOT="$run"
     python3 -IB tools/qualification/slug-camera-fixtures.py "$run/cameras"
-    swift build --scratch-path "$run/Build" --product slug-server-worker
+    tools/with-build-lock swift build --scratch-path "$run/Build" --product slug-server-worker
     python3 -IB tools/qualification/slug-metadata-compare.py "$run/Build/debug/slug-server-worker" \
         "$(command -v exiftool)" "$run/cameras"
 )
@@ -51,6 +51,8 @@ Check folder containment, stale files, all seven destinations, competing session
 With `SLUG_TEST_ROOT` set to the temporary directory, run `python3 -IB tools/slug-server/check-writer.py WORKER`. Supply the built executable path on the Mac or the pinned local Podman image ID on Linux. The check keeps the writer’s input pipe open with no traffic for one minute. A second session must remain read-only until the writer exits, then gain write access on the same connection. A third session that only pings must stay read-only.
 
 ## Automated checks
+
+The [local build lock](../../docs/development.md#build-and-test) queues compiler commands across Mac runners. Run `python3 -IB tools/qualification/test-build-lock.py` to check contention and recovery with disposable stand-ins for the compilers.
 
 Run `tools/qualification/run-tests.sh` for the Swift suite. The runner removes its temporary build and test data on exit, including after a failed test. The test process also cleans up its own fixture and preference files when launched directly.
 
@@ -118,10 +120,10 @@ export SLUG_ASSIGNMENT_FIXTURES="$trial/Fixtures"
 swiftc -O -parse-as-library tools/qualification/MakePhotoFixtures.swift -o "$trial/generate"
 "$trial/generate" "$SLUG_ASSIGNMENT_FIXTURES" 1500 --unique
 export SLUG_ASSIGNMENT_OUTPUT="$trial/Complete"
-swift test --no-parallel --filter SimulatedAssignmentTests
+tools/with-build-lock swift test --scratch-path "$trial/Build" --no-parallel --filter SimulatedAssignmentTests
 python3 tools/qualification/verify-assignment.py "$SLUG_ASSIGNMENT_OUTPUT" "$SLUG_ASSIGNMENT_FIXTURES"
 export SLUG_ASSIGNMENT_OUTPUT="$trial/Failure"
-SLUG_ASSIGNMENT_INTERRUPT=1 swift test --skip-build --no-parallel --filter SimulatedAssignmentTests
+SLUG_ASSIGNMENT_INTERRUPT=1 swift test --scratch-path "$trial/Build" --skip-build --no-parallel --filter SimulatedAssignmentTests
 python3 tools/qualification/verify-assignment.py "$SLUG_ASSIGNMENT_OUTPUT" "$SLUG_ASSIGNMENT_FIXTURES" --interrupted
 unset SLUG_ASSIGNMENT_OUTPUT SLUG_ASSIGNMENT_FIXTURES
 ```

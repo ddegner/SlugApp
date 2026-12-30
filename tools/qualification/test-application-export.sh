@@ -23,7 +23,7 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
     </dict></array>
 </dict></plist>
 PLIST
-swiftc -swift-version 6 tools/qualification/ExportTestReceiver.swift -o "$app/Contents/MacOS/Receiver"
+tools/with-build-lock swiftc -swift-version 6 tools/qualification/ExportTestReceiver.swift -o "$app/Contents/MacOS/Receiver"
 codesign --force --sign - "$app"
 export FRAME_REVIEW_QA_RECEIVER="$app"
 tools/qualification/run-tests.sh --filter 'ExportV2Tests/localApplicationKeyHandoff'

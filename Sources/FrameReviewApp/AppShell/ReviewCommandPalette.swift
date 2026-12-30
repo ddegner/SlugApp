@@ -17,7 +17,11 @@ enum CommandPaletteRequest: Equatable {
 struct ReviewCommandPalettePresentation: ViewModifier {
     let workspace: Workspace
     let role: ReviewWindow
-    @State private var pendingCommand: (result: CommandSearch.Result, context: ReviewCommandContext?, action: ReviewCommandAction)?
+    private enum PendingCommand {
+        case command(CommandSearch.Result, ReviewCommandContext?, ReviewCommandAction)
+        case quit
+    }
+    @State private var pendingCommand: PendingCommand?
 
     private var isPresented: Binding<Bool> {
         Binding(get: { workspace.commandPalette?.window == role }, set: { showing in
@@ -34,9 +38,12 @@ struct ReviewCommandPalettePresentation: ViewModifier {
                     .modifier(ReviewWindowSurface())
             }
             .sheet(isPresented: isPresented, onDismiss: performPendingCommand) {
-                ReviewCommandPalette(workspace: workspace, role: role, atLaunch: workspace.commandPalette == .startup) { command, action in
+                ReviewCommandPalette(workspace: workspace, role: role, atLaunch: workspace.commandPalette == .startup, quit: {
+                    pendingCommand = .quit
+                    workspace.commandPalette = nil
+                }) { command, action in
                     let context = ReviewCommandContext(command.command, tab: workspace.activeTab, mode: surfaceMode)
-                    pendingCommand = (command, context, action)
+                    pendingCommand = .command(command, context, action)
                     workspace.commandPalette = nil
                 }
                 .onGeometryChange(for: CGSize.self, of: { $0.size }) { size in
@@ -63,11 +70,18 @@ struct ReviewCommandPalettePresentation: ViewModifier {
         guard let request = pendingCommand, let window = workspace.windowRouter.window(for: role),
               window.attachedSheet == nil else { return }
         pendingCommand = nil
-        guard !workspace.isQuitting, window.isVisible,
-              request.context?.matches(workspace.activeTab, mode: surfaceMode) != false,
-              workspace.permitsReviewCommands(in: window) else { return }
-        if request.result.choice == nil { workspace.recordCommandChoice(request.result.command) }
-        request.action.perform()
+        guard !workspace.isQuitting, window.isVisible else { return }
+        switch request {
+        case .quit:
+            // AppKit can enter a nested run loop for terminateLater. Leave the
+            // sheet's main-actor task first so the delegate can finish its work.
+            NSApp.perform(#selector(NSApplication.terminate(_:)), with: nil, afterDelay: 0)
+        case let .command(result, context, action):
+            guard context?.matches(workspace.activeTab, mode: surfaceMode) != false,
+                  workspace.permitsReviewCommands(in: window) else { return }
+            if result.choice == nil { workspace.recordCommandChoice(result.command) }
+            action.perform()
+        }
     }
 
     private var surfaceMode: ReviewMode {
@@ -101,6 +115,7 @@ private struct ReviewCommandPalette: View {
     let workspace: Workspace
     let role: ReviewWindow
     let atLaunch: Bool
+    let quit: () -> Void
     let run: (CommandSearch.Result, ReviewCommandAction) -> Void
     @State private var destinations: [ExportDestination] = []
     @State private var options = CommandSearch.OptionIndex()
@@ -248,6 +263,10 @@ private struct ReviewCommandPalette: View {
         .background {
             WindowKeyHandler(isEnabled: true, onKeyDown: { event in
                 guard let chord = ShortcutChord(event: event) else { return false }
+                if atLaunch && chord == ShortcutChord(key: "q", modifiers: .command) {
+                    if !event.isARepeat { quit() }
+                    return true
+                }
                 if chord == closeChord {
                     if !event.isARepeat { dismiss() }
                     return true
@@ -298,7 +317,8 @@ private struct ReviewCommandPalette: View {
         }
         let help = ([result.menuPath(title: action.title)] + result.synonyms + [guide, action.disabledReason].compactMap { $0 })
             .joined(separator: " · ")
-        let title = result.choice == nil ? action.title ?? result.title : result.title
+        // Keep the search vocabulary unless the action has a context-specific title.
+        let title = result.choice == nil && action.title != command.title ? action.title ?? result.title : result.title
         let highlighted = selected && enabled
         let foreground = highlighted ? Color(nsColor: .alternateSelectedControlTextColor) : Color.primary
         return Button {

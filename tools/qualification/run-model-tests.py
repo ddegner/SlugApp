@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 """Run pure models concurrently, then native suites serially in fresh test processes."""
 import argparse
+from contextlib import nullcontext
 import json
 import os
 from pathlib import Path
 import re
+import runpy
 import signal
 import subprocess
 import sys
@@ -56,8 +58,11 @@ def main(stage):
     base = ["swift", "test", "--disable-sandbox", *scratch]
     discovery = arguments.output / "discovery.txt"
     discovery_command = ["swift", "test", "list", "--disable-sandbox", *scratch] + (["--skip-build"] if arguments.skip_build else [])
-    if run(discovery_command, discovery, 600):
-        sys.exit("Test discovery/build failed; see " + str(discovery))
+    # Start the build timeout after waiting. The remaining commands use --skip-build.
+    build_lock = runpy.run_path(str(Path(__file__).resolve().parents[1] / "with-build-lock"))["build_lock"]
+    with nullcontext() if arguments.skip_build else build_lock():
+        if run(discovery_command, discovery, 600):
+            sys.exit("Test discovery/build failed; see " + str(discovery))
     suites = sorted(set(re.findall(r"^(FrameReviewAppTests\.\w+)/", discovery.read_text(), re.M)))
     value_suites = {
         "CaptionTemplateInterchangeTests", "CaptionTemplateLibraryValueTests", "CopyPhotoOptionsTests",
