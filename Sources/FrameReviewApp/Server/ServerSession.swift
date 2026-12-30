@@ -12,12 +12,15 @@ protocol ServerSession: Actor {
     func list(_ path: [String]) async throws -> RemoteFolder
     func listTree(_ path: [String]) async throws -> RemoteFolder
     func rememberListing(_ folder: RemoteFolder) async
+    func cachedThumbnail(_ photo: RemotePhoto, size: Int, preferPrimary: Bool) async -> ReviewImage?
     func images(_ photos: [RemotePhoto], size: Int, preferPrimary: Bool) async throws -> [String: ReviewImage]
     func downloadCopies(_ photos: [RemoteDownload], to folder: URL,
                         expected: IngestDirectorySnapshot?, progress: (@Sendable (Int) async -> Void)?) async throws -> [PhotoFile]
 }
 
 extension ServerSession {
+    func cachedThumbnail(_ photo: RemotePhoto, size: Int, preferPrimary: Bool) async -> ReviewImage? { nil }
+
     /// Match the worker's receipt to the requested photo before advancing
     /// progress or handing the files to another application.
     func downloadCopies(_ photo: RemoteDownload, to folder: URL,
@@ -75,10 +78,16 @@ final class ServerPreviewQueue {
         let focused: Bool
         let priority: ReviewImagePriority
         let reply: CheckedContinuation<ReviewImage?, Error>
+        var checkCache: Bool
+
+        var visibleThumbnail: Bool {
+            (priority == .visible || priority == .preview) && (size == 384 || size == 512)
+        }
     }
     private var waiting: [Request] = []
     private var active: [Request] = []
     private var running: Task<Void, Never>?
+    private var local: Task<Void, Never>?
     private var generation = UUID()
     private let client: any ServerSession
     private let inspectionMedia: MediaPipeline?
@@ -100,12 +109,14 @@ final class ServerPreviewQueue {
         return try await withTaskCancellationHandler {
             try Task.checkCancellation()
             return try await withCheckedThrowingContinuation { continuation in
-                let request = Request(token: token, row: row, size: size, preferPrimary: preferPrimary,
-                                      focused: focused, priority: priority, reply: continuation)
+                var request = Request(token: token, row: row, size: size, preferPrimary: preferPrimary,
+                                      focused: focused, priority: priority, reply: continuation, checkCache: false)
                 if active.contains(where: { $0.size == size && $0.preferPrimary == preferPrimary && matches($0.row, row) }) {
                     active.append(request)
                 } else {
+                    request.checkCache = request.visibleThumbnail && inspectionMedia == nil
                     waiting.append(request)
+                    if !active.isEmpty { checkWaitingThumbnails() }
                     schedule()
                 }
             }
@@ -127,9 +138,37 @@ final class ServerPreviewQueue {
         generation = UUID()
         running?.cancel()
         running = nil
+        local?.cancel()
+        local = nil
         for request in waiting + active { request.reply.resume(throwing: CancellationError()) }
         waiting.removeAll()
         active.removeAll()
+    }
+
+    /// Keep each request in its original place until the cache actually supplies it.
+    /// A miss waits for a larger reply or its usual turn. Never race an active transfer.
+    private func checkWaitingThumbnails() {
+        guard local == nil, waiting.contains(where: \.checkCache) else { return }
+        let token = generation
+        local = Task { [weak self] in
+            guard let self else { return }
+            defer { if generation == token { local = nil } }
+            while generation == token, let i = waiting.firstIndex(where: \.checkCache) {
+                waiting[i].checkCache = false
+                let request = waiting[i]
+                guard let image = await client.cachedThumbnail(request.row, size: request.size,
+                                                                preferPrimary: request.preferPrimary),
+                      generation == token else { continue }
+                // Cancellation, a reset or the network scheduler may have taken the request.
+                for j in waiting.indices.reversed() {
+                    let pending = waiting[j]
+                    if pending.size == request.size && pending.preferPrimary == request.preferPrimary &&
+                        pending.row == request.row {
+                        waiting.remove(at: j).reply.resume(returning: image)
+                    }
+                }
+            }
+        }
     }
 
     private func schedule() {
@@ -170,9 +209,21 @@ final class ServerPreviewQueue {
                     let image = try await client.inspect(first.row, with: inspectionMedia, priority: first.priority)
                     images = [first.row.id: image]
                 } else {
+                    checkWaitingThumbnails()
                     images = try await client.images(rows, size: first.size, preferPrimary: first.preferPrimary)
                 }
                 guard token == generation else { return }
+                if inspectionMedia == nil, first.size > 384 {
+                    for i in waiting.indices {
+                        let pending = waiting[i]
+                        if pending.visibleThumbnail, pending.size < first.size,
+                           pending.preferPrimary == first.preferPrimary,
+                           images[pending.row.id] != nil, rows.contains(pending.row) {
+                            waiting[i].checkCache = true
+                        }
+                    }
+                    checkWaitingThumbnails()
+                }
                 for request in active { request.reply.resume(returning: images[request.row.id]) }
             } catch {
                 guard token == generation else { return }

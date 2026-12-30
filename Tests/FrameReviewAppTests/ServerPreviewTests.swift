@@ -162,6 +162,120 @@ extension ServerSessionTests {
         }
     }
 
+    /// Wait on a real, lower-priority thumbnail while an unrelated download is blocked.
+    /// A faster network or a cache hit at the front of the download queue cannot pass this check.
+    @Test(arguments: [512, 2048])
+    func largerReplyFinishesWaitingThumbnailsDuringLookahead(first: Int) async throws {
+        try await fixture(count: 3) { root, workspace, session, server in
+            try portrait(at: root.appending(path: "A0.jpg"))
+            server.open([])
+            try await eventually { !server.loading && server.connected }
+            let tab = server.tab, media = workspace.media
+            let photo = try #require(tab.focused)
+            let neighbor = tab.visible[1]
+            let lead = reviewRequest(photo, representation: first == 512 ? .thumbnail : .fit, pixels: first, pairedJPEG: true)
+            let target = reviewRequest(photo, representation: .thumbnail, pixels: first == 512 ? 384 : 512, pairedJPEG: true)
+            await session.renderPreviews(using: media, withCache: true)
+            await session.holdPreviews([first, 1280])
+            let download = Task { try await media.image(for: lead, priority: .preview) }
+            try await waitForPreview { await session.previews == [first] }
+            let next = Task { await server.image(neighbor.id, size: 1280, priority: .previewFitLookahead) }
+            let tile = Task { try await media.image(for: target, priority: .visible) }
+            let duplicate = Task { try await media.image(for: target, priority: .visible) }
+            try await waitForPreview { await session.cacheChecks > 0 }
+            #expect(media.peekCachedImage(for: target) == nil)
+            await session.holdPreviews([1280])
+            let source = try await download.value
+            try await waitForPreview { await session.previews == [first, 1280] }
+            try await eventually { media.peekCachedImage(for: target) != nil }
+            let exact = try await tile.value
+            #expect(exact.pixelHeight == target.serverPreviewSize && exact.pixelHeight < source.pixelHeight)
+            #expect(!exact.isNativeResolution)
+            #expect(try await duplicate.value.image === exact.image)
+            #expect(await session.previews == [first, 1280])
+            await session.holdPreviews([])
+            #expect(await next.value != nil)
+            #expect(await session.previews == [first, 1280])
+        }
+    }
+
+    @Test func lateThumbnailCanFinishLocallyWhileOtherSourcesAndMissesWait() async throws {
+        try await fixture(count: 3) { root, workspace, session, server in
+            try portrait(at: root.appending(path: "A0.jpg"))
+            server.open([])
+            try await eventually { !server.loading && server.connected }
+            let tab = server.tab, media = workspace.media
+            let row = try #require(server.rows[tab.visible[0].id])
+            let neighbor = try #require(server.rows[tab.visible[1].id])
+            let queue = ServerPreviewQueue(client: session)
+            defer { queue.reset() }
+            await session.renderPreviews(using: media, withCache: true)
+            _ = try await queue.image(row, size: 2048, priority: .preview)
+            await session.holdPreviews([1280])
+            let busy = Task { try await queue.image(neighbor, size: 1280, priority: .previewFitLookahead) }
+            try await waitForPreview { await session.previews == [2048, 1280] }
+            let other = Task { try await queue.image(row, size: 384, priority: .visible, preferPrimary: true) }
+            let tiny = Task { try await queue.image(neighbor, size: 512, priority: .visible, focused: true) }
+            let local = try await queue.image(row, size: 384, priority: .visible)
+            #expect(local?.pixelHeight == 384)
+            try await waitForPreview { await session.cacheChecks >= 3 }
+            #expect(await session.previews == [2048, 1280])
+            await session.holdPreviews([])
+            _ = try await busy.value
+            let small = try await tiny.value
+            #expect(small?.pixelWidth == 32)
+            let primary = try #require(try await other.value)
+            #expect(primary.pixelHeight == 384 && primary.image !== local?.image)
+            #expect(await session.previews == [2048, 1280, 512, 384])
+            #expect(await session.preferredPrimary == [false, false, false, true])
+        }
+    }
+
+    enum CacheRace: CaseIterable { case cancel, reset, downloadSlotOpens }
+
+    @Test(arguments: CacheRace.allCases)
+    func waitingThumbnailCompletesOnceDuringCacheLookup(_ race: CacheRace) async throws {
+        try await fixture(count: 2) { root, workspace, session, server in
+            try portrait(at: root.appending(path: "A0.jpg"))
+            server.open([])
+            try await eventually { !server.loading && server.connected }
+            let row = try #require(server.rows[server.tab.visible[0].id])
+            let neighbor = try #require(server.rows[server.tab.visible[1].id])
+            let queue = ServerPreviewQueue(client: session)
+            defer { queue.reset() }
+            await session.renderPreviews(using: workspace.media, withCache: true)
+            _ = try await queue.image(row, size: 2048, priority: .preview)
+            await session.holdPreviews([1280])
+            let busy = Task { try await queue.image(neighbor, size: 1280, priority: .previewFitLookahead) }
+            try await waitForPreview { await session.previews == [2048, 1280] }
+            await session.holdCache(true)
+            let pending = Task { try await queue.image(row, size: 512, priority: .visible) }
+            try await waitForPreview { await session.cachePaused }
+            if race == .downloadSlotOpens {
+                // The normal batch can consume the cached pixels before the local reply returns.
+                await session.holdPreviews([])
+                _ = try await busy.value
+                #expect(try await pending.value?.pixelHeight == 512)
+            } else {
+                if race == .reset { queue.reset() } else { pending.cancel() }
+                do { _ = try await pending.value; Issue.record("A cancelled viewer received a local thumbnail") }
+                catch is CancellationError {}
+                await session.holdPreviews([])
+                _ = try? await busy.value
+            }
+            await session.holdCache(false)
+            let retry = try await queue.image(row, size: 512, priority: .visible)
+            #expect(retry?.pixelHeight == 512)
+            #expect(await session.previews == [2048, 1280])
+        }
+    }
+
+    private func waitForPreview(_ ready: @MainActor () async -> Bool) async throws {
+        let end = ContinuousClock.now + .seconds(3)
+        while !(await ready()), ContinuousClock.now < end { try await Task.sleep(for: .milliseconds(2)) }
+        try #require(await ready())
+    }
+
     @Test func focusedTileLeadsAndFitCanOvertakeWaitingNeighbors() async throws {
         try await fixture(count: 12) { _, workspace, session, server in
             let photos = server.tab.visible

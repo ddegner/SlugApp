@@ -289,6 +289,16 @@ public actor SlugClient {
         await media.storeServerListing(folder, key: key)
     }
 
+    /// A local hit can finish a waiting view without taking a turn on the SSH stream.
+    public func cachedThumbnail(_ photo: RemotePhoto, size: Int, preferPrimary: Bool) async -> ReviewImage? {
+        let token = generation, current = session, key = listingKey
+        guard size == 384 || size == 512, !key.isEmpty, !Task.isCancelled else { return nil }
+        let image = await media.serverImage(photo, namespace: key, size: size, preferPrimary: preferPrimary)
+        guard let image, await channel.session == current, generation == token, session == current,
+              key == listingKey, !Task.isCancelled else { return nil }
+        return image
+    }
+
     public func images(_ photos: [RemotePhoto], size: Int, preferPrimary: Bool = false) async throws -> [String: ReviewImage] {
         let token = generation, current = session, key = listingKey
         guard await channel.session == current else { throw RemoteError("Connection required.") }

@@ -1638,8 +1638,8 @@ extension MediaPipeline {
         return image
     }
 
-    /// The preview queue reaches here just before sending a batch. Only a
-    /// thumbnail can finish locally. A known pair is one photo. The larger
+    /// Waiting views and the final check before a download share this reduction.
+    /// Only a thumbnail can finish locally. A known pair is one photo. The larger
     /// preview must match both image revisions and the requested source.
     /// Use the worker's actual rendering, including any fallback it made.
     private func localServerThumbnail(_ photo: RemotePhoto, namespace: String, prefix: String,

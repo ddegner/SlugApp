@@ -64,6 +64,14 @@ actor InProcessServer: ServerSession {
     private var delayDownloadAfter: Int?
     func holdDownloads(_ value: Bool, after count: Int = 0) { delayDownloadAfter = value ? count : nil }
     var previewMedia: MediaPipeline?
+    private(set) var cacheChecks = 0
+    private var pauseCache = false
+    private var heldLookup: CheckedContinuation<Void, Never>?
+    func holdCache(_ hold: Bool) {
+        pauseCache = hold
+        if !hold { heldLookup?.resume(); heldLookup = nil }
+    }
+    var cachePaused: Bool { heldLookup != nil }
     var cameraBatches = [[String]]()
     var watchCount = 0
     var watchPaused = false
@@ -201,6 +209,14 @@ actor InProcessServer: ServerSession {
             throw RemoteError("Missing listing")
         }
         return folder
+    }
+
+    func cachedThumbnail(_ photo: RemotePhoto, size: Int, preferPrimary: Bool) async -> ReviewImage? {
+        guard usePreviewCache, let previewMedia else { return nil }
+        let image = await previewMedia.serverImage(photo, namespace: peerID, size: size, preferPrimary: preferPrimary)
+        cacheChecks += 1
+        if pauseCache { await withCheckedContinuation { heldLookup = $0 } }
+        return image
     }
 
     func images(_ photos: [RemotePhoto], size: Int, preferPrimary: Bool) async throws -> [String: ReviewImage] {
