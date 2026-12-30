@@ -173,7 +173,12 @@ final class FolderAccess {
     // paths here. Opening a shortcut is what asks for access to the actual folder.
     static let starterFavorites: [FolderReference] = {
         guard let home = getpwuid(getuid())?.pointee.pw_dir else { return [] }
-        let root = URL(filePath: String(cString: home), directoryHint: .isDirectory)
+        #if FRAME_REVIEW_UI_TEST_HOST
+        let path = ProcessInfo.processInfo.environment["FRAME_REVIEW_UI_FAVORITES_HOME"] ?? String(cString: home)
+        #else
+        let path = String(cString: home)
+        #endif
+        let root = URL(filePath: path, directoryHint: .isDirectory)
         return ["Desktop", "Documents"].map {
             FolderReference(path: root.appending(path: $0, directoryHint: .isDirectory).path, bookmark: nil)
         }

@@ -102,15 +102,111 @@ struct FolderSidebarReliabilityTests {
         #expect(workspace.folderPicker == nil)
         #expect(workspace.readingFolderListings.values.allSatisfy { $0 != desktop.path && $0 != documents.path })
         let recents = workspace.recents
-        access.remember(FolderLease(desktop), asRecent: false)
+        workspace.completeSidebarFavoriteAccess(desktop, for: starters[0]) {
+            workspace.sidebarRoots.setExpanded(true, path: desktop.path, in: "favorite:" + desktop.path)
+        }
         try #require(workspace.favorites.first?.bookmark != nil)
-        workspace.sidebarRoots.setExpanded(true, path: desktop.path, in: "favorite:" + desktop.path)
         try await wait(host) { outline.numberOfRows == 10 && expandable(outline, at: 7) }
         outline.collapseItem(outline.item(atRow: 5))
         try await wait(host) { outline.numberOfRows == 9 && expandable(outline, at: 5) }
         #expect(workspace.tabs.count == 1)
         #expect(workspace.recents == recents)
         #expect(FolderAccess(defaults: fixture.defaults).favorites == workspace.favorites)
+    }
+
+    @Test func starterFavoritesKeepTheirOwnGrantsWithoutRecentFoldersOrCachedAuthorizations() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let desktop = try fixture.folder("Desktop")
+        let documents = try fixture.folder("Documents")
+        _ = try fixture.folder("Desktop/Delivery")
+        _ = try fixture.folder("Documents/Work")
+        let starters = [desktop, documents].map { FolderReference(path: $0.path, bookmark: nil) }
+        do {
+            let access = FolderAccess(defaults: fixture.defaults, initialFavorites: starters)
+            for folder in [desktop, documents] { _ = access.authorize(folder) }
+        }
+
+        // Expanding alone creates no Recent. A Favorite must still work when its
+        // entry has fallen out of the bounded list of authorized folders.
+        fixture.defaults.removeObject(forKey: "authorizedFolders")
+        let defaults = try #require(UserDefaults(suiteName: fixture.domain))
+        let reopened = FolderAccess(defaults: defaults, initialFavorites: starters)
+        #expect(reopened.recent.isEmpty)
+        try #require(reopened.favorites.map(\.path) == starters.map(\.path))
+        for (favorite, child) in zip(reopened.favorites, ["Delivery", "Work"]) {
+            try #require(favorite.bookmark != nil)
+            #expect(!reopened.needsInitialAccess(favorite))
+            let lease = try await reopened.open(favorite)
+            #expect(try FolderAccess.browseChildren(of: lease).map(\.name) == [child])
+        }
+    }
+
+    @Test func bothStarterGesturesReuseAnExistingParentGrant() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let home = try fixture.folder("Home")
+        let desktop = try fixture.folder("Home/Desktop")
+        let documents = try fixture.folder("Home/Documents")
+        let starters = [desktop, documents].map { FolderReference(path: $0.path, bookmark: nil) }
+        let access = FolderAccess(defaults: fixture.defaults, initialFavorites: starters)
+        let workspace = testWorkspace(supportDirectory: fixture.root.appending(path: "Support"),
+                                      defaults: fixture.defaults, folderAccess: access)
+        defer { for tab in workspace.tabs { workspace.close(tab) } }
+        let parent = access.remember(FolderLease(home), asRecent: false)
+        try #require(parent.bookmark != nil)
+        var expanded = false
+        workspace.requestSidebarFavoriteAccess(starters[0]) { expanded = true }
+        #expect(expanded && workspace.folderPicker == nil)
+        #expect(workspace.tabs.isEmpty && workspace.recents.isEmpty)
+        workspace.openSidebarFavorite(starters[1])
+        await workspace.sidebarFolderTask?.value
+        await workspace.activeTab?.scanTask?.value
+        #expect(workspace.folderPicker == nil)
+        #expect(workspace.activeTab?.lease.url.path == documents.path)
+        #expect(workspace.favorites.allSatisfy { $0.bookmark != nil })
+    }
+
+    @Test func choosingASubfolderOpensOnlyThatFolderAndNeverReplacesAFavorite() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let documents = try fixture.folder("Documents")
+        let child = try fixture.folder("Documents/Assignment")
+        let starter = FolderReference(path: documents.path, bookmark: nil)
+        let access = FolderAccess(defaults: fixture.defaults, initialFavorites: [starter])
+        let workspace = testWorkspace(supportDirectory: fixture.root.appending(path: "Support"),
+                                      defaults: fixture.defaults, folderAccess: access)
+        defer { for tab in workspace.tabs { workspace.close(tab) } }
+
+        workspace.completeSidebarFavoriteAccess(child, for: starter) {
+            Issue.record("A child grant must not expand its parent")
+        }
+        await workspace.activeTab?.scanTask?.value
+        #expect(workspace.activeTab?.lease.url.path == child.path)
+        #expect(workspace.sidebarRoots.roots.map(\.path) == [child.path])
+        #expect(workspace.recents.map(\.path) == [child.path])
+        #expect(workspace.browser.current?.authorization?.path == child.path)
+        #expect(workspace.favorites == [starter])
+        #expect(FolderAccess(defaults: fixture.defaults).favorites == [starter])
+
+        workspace.completeSidebarFavoriteAccess(documents, for: starter)
+        await workspace.sidebarFolderTask?.value
+        await workspace.activeTab?.scanTask?.value
+        let saved = try #require(workspace.favorites.first)
+        try #require(saved.bookmark != nil)
+        #expect(workspace.activeTab?.lease.url.path == documents.path)
+        #expect(workspace.browser.backDestination?.reference.path == child.path)
+        #expect(!access.needsInitialAccess(saved))
+
+        // A reconnect has to establish the identity of the original folder.
+        let history = workspace.browser.backHistory
+        let recents = workspace.recents
+        workspace.completeSidebarFavoriteAccess(child, for: saved)
+        #expect(workspace.activeTab?.lease.url.path == documents.path)
+        #expect(workspace.favorites == [saved])
+        #expect(workspace.browser.backHistory == history)
+        #expect(workspace.recents == recents)
+        #expect(workspace.notice?.contains(documents.path) == true)
     }
 
     @Test func pathOnlyFavoriteRecoversAfterVolumeReappearsWithoutHidingTheSidebar() async throws {

@@ -177,26 +177,62 @@ extension Workspace {
     func requestSidebarFavoriteAccess(_ reference: FolderReference, from window: ReviewWindow? = nil,
                                       onExpand: (@MainActor () -> Void)? = nil) {
         guard favorites.contains(where: { $0.path == reference.path }), !hasReviewModal, !isQuitting else { return }
-        let action = access.needsInitialAccess(reference) ? "Open" : "Reconnect"
-        pickFolders("\(action) “\(reference.name)”", prompt: action, startingAt: reference.url,
-                    allowingNewFolders: false) { [weak self] urls in
-            guard let self, favorites.contains(where: { $0.path == reference.path }),
-                  let selected = urls.first, let lease = FolderLease.droppedFolder(selected),
-                  FolderAccess.reconnectSelection(selected, matches: reference) else { return }
-            if selected.standardizedFileURL.path != reference.path {
-                reconnectMovedBrowserFolder(reference, favorite: true, sidebarWindow: window)
+        let initial = access.needsInitialAccess(reference)
+        // A saved grant for an enclosing folder can already cover the shortcut.
+        // Try it only on a deliberate click or key press, never while drawing the sidebar.
+        if initial, let lease = try? access.restoredDestination(at: reference.path), lease.url.path == reference.path {
+            let saved = access.remember(lease, asRecent: false)
+            if saved.bookmark != nil {
+                if let onExpand { onExpand() }
+                else { openSidebarFavorite(saved, from: window ?? .contactSheet) }
                 return
             }
-            let renewed = access.remember(lease, asRecent: onExpand == nil)
-            browseFolderRevision += 1
-            if let onExpand {
-                onExpand()
-                return
-            }
-            requestFolderNavigation(FolderBrowserLocation(reference: renewed, authorization: renewed),
-                                    origin: .favorite(rootPath: renewed.path, path: renewed.path),
-                                    addRoot: renewed, forceAuthorization: true, sidebarWindow: window)
         }
+        let title = initial ? "Allow Access to “\(reference.name)”" : "Reconnect “\(reference.name)”"
+        let prompt = initial ? "Allow Access" : "Reconnect"
+        let intent = onExpand == nil ? "open" : "expand"
+        let message = initial
+            ? "To \(intent) “\(reference.name)”, click Allow Access without selecting anything. Select a different folder to open only that folder."
+            : "Choose the original “\(reference.name)” folder to restore access."
+        pickFolders(title, prompt: prompt, startingAt: reference.url,
+                    allowingNewFolders: false, message: message) { [weak self] urls in
+            guard let selected = urls.first else { return }
+            self?.completeSidebarFavoriteAccess(selected, for: reference, from: window, onExpand: onExpand)
+        }
+    }
+
+    func completeSidebarFavoriteAccess(_ selected: URL, for reference: FolderReference, from window: ReviewWindow? = nil,
+                                       onExpand: (@MainActor () -> Void)? = nil) {
+        guard !isQuitting, !hasReviewModal, favorites.contains(where: { $0.path == reference.path }) else { return }
+        guard let lease = FolderLease.droppedFolder(selected) else {
+            notice = "Couldn’t open “\(selected.lastPathComponent)”. Choose an available folder."
+            return
+        }
+        if lease.url.path != reference.path {
+            if access.needsInitialAccess(reference) {
+                // A first-time choice grants the selected folder only. It cannot expand or replace its parent.
+                openReviewFolders([lease], profile: nil, presentGrid: window != .preview)
+            } else if FolderAccess.reconnectSelection(selected, matches: reference) {
+                reconnectMovedBrowserFolder(reference, favorite: true, sidebarWindow: window)
+            } else {
+                notice = "Choose the original folder at \(reference.path) to reconnect “\(reference.name)”."
+            }
+            return
+        }
+        let renewed = access.remember(lease, asRecent: false)
+        folderReconnectProblems[reference.path] = nil
+        browseFolderRevision += 1
+        if let onExpand {
+            guard !access.needsInitialAccess(renewed) else {
+                notice = "Couldn’t save access to “\(reference.name)”. Open the folder again to retry."
+                return
+            }
+            onExpand()
+            return
+        }
+        requestFolderNavigation(FolderBrowserLocation(reference: renewed, authorization: renewed),
+                                origin: .favorite(rootPath: renewed.path, path: renewed.path),
+                                addRoot: renewed, forceAuthorization: true, sidebarWindow: window, resolve: { lease })
     }
 
     func reconnectCurrentBrowserFolder() {

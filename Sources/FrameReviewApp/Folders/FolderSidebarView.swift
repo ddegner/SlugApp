@@ -834,7 +834,7 @@ struct FolderSidebarView: View {
         let key = disclosureKey(for: row)
         if expanded, let favorite = ungrantedFavorite(for: row) {
             // Wait for the user's grant before changing disclosure. Cancel leaves the row collapsed.
-            workspace.requestSidebarFavoriteAccess(favorite) {
+            workspace.requestSidebarFavoriteAccess(favorite, from: window) {
                 workspace.sidebarRoots.setExpanded(true, path: node.id, in: key)
             }
             return
