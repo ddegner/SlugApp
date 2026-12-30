@@ -6,7 +6,7 @@ Use the terminal on Linux and macOS today. Build the optional Mac window on the 
 
 ## 1. Make patch updates compatible
 
-**Match the first two numbers.** For now, any Slug: 0.2.x works with any Slug: Server 0.2.x. Either computer can receive fixes first. Any feature change or breaking change moves both products to the next release, such as 0.3.0. This applies even if the feature changes only the main app.
+**Match the first two numbers.** Any Slug: 0.2.x works with any Slug: Server 0.2.x. Either computer can receive compatible features and fixes first. Follow the [versioning rule](development.md#versioning) when choosing the next release.
 
 | Slug: | Slug: Server | Result |
 | --- | --- | --- |
@@ -15,7 +15,7 @@ Use the terminal on Linux and macOS today. Build the optional Mac window on the 
 | 0.3.0 | 0.2.7 | Ask the owner to update the server to 0.3.x. |
 | 0.2.7 | 0.3.0 | Ask the photographer to update Slug: to 0.3.x. |
 
-**Transition to 0.2.0.** The compatibility change and shared CLI belong to the same set of changes since 0.1.76 (82). Use 0.3.0 for the next feature or breaking change after this set is pushed. Existing 0.1.x releases cannot make the patch compatibility promise. For example, 0.1.76 introduced folder commands that 0.1.75 cannot read. Update the server and the Macs that use it together for the transition.
+**Transition to 0.2.0.** The compatibility change and shared CLI belong to the same set of changes since 0.1.76 (82). Existing 0.1.x releases cannot make the patch compatibility promise. For example, 0.1.76 introduced folder commands that 0.1.75 cannot read. Update the server and the Macs that use it together for the transition.
 
 ### Shared check
 
@@ -64,11 +64,11 @@ Keep administration local to the host. The restricted SSH command still starts o
 
 **Acceptance test.** Use the same terminal steps on clean hosts and existing installations. Repeat setup, pair two clients, run a preview, caption, Undo, upload, download, rename and restore, then revoke one client and update. Check that the other client still connects. Verify a restricted key cannot run administration commands. Repeat after closing every Mac management window.
 
-## 3. Coordinate feature releases and ship fixes independently
+## 3. Coordinate upgrades when compatibility breaks
 
 **Patch release.** Allow [release preparation](../tools/publish-release.py) to package either product independently. A fix in Slug: can ship through the App Store while the server stays on an earlier patch. Keep the app and embedded RAW helper on the same full version and build.
 
-**Feature or breaking change.** Prepare the app and both server packages together. Verify matching server downloads before releasing the app. An automatic update to a new minor version can interrupt remote access until the archive owner updates the server. Explain that in the release notes and on both download pages. Keep earlier downloads available.
+**Incompatible app and server change.** Prepare the app and both server packages together. Verify matching server downloads before releasing the app. A new minor version can interrupt remote access until the archive owner updates the server. Explain that in the release notes and on both download pages. Keep earlier downloads available.
 
 Before changing releases, finish active work, resolve pending edits with the installed pair and close sessions. Keep the previous binaries, approved directory identities, keys, receipts and recovery files. Verify the new pair on test copies. Roll back only if the earlier software can read the current state. Never overwrite newer work.
 

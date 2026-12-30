@@ -5,7 +5,57 @@ import SwiftUI
 import Testing
 @testable import FrameReviewApp
 
+/// Track a focus transfer even if the next star immediately loses focus too.
+@MainActor private final class MarkFocusWindow: NSWindow {
+    override var isVisible: Bool { true }
+    weak var nextMark: NSView?
+    var passedFocusToNextMark = false
+
+    override func makeFirstResponder(_ responder: NSResponder?) -> Bool {
+        if let nextMark, responder === nextMark { passedFocusToNextMark = true }
+        return super.makeFirstResponder(responder)
+    }
+}
+
 extension ServerSessionTests {
+    @Test func closingRemotePreviewDoesNotPassFocusToAnotherUnavailableMark() async throws {
+        _ = NSApplication.shared
+        try await fixture(count: 4) { _, workspace, session, server in
+            workspace.defaults.set(false, forKey: "reviewPreviewShowsDetails")
+            await session.renderPreviews(using: workspace.media)
+            let tab = server.tab, photo = tab.visible[0]
+            tab.mode = .preview
+            workspace.select(photo.id, surfaceMode: .preview)
+            let frame = NSRect(x: 0, y: 0, width: 1210, height: 760)
+            let host = NSHostingView(rootView: PreviewWindowView(workspace: workspace))
+            let window = MarkFocusWindow(contentRect: frame, styleMask: [.titled], backing: .buffered, defer: true)
+            defer { workspace.windowRouter.register(nil, as: .preview); window.contentView = nil }
+            host.frame = frame
+            window.contentView = host
+            workspace.windowRouter.register(window, as: .preview)
+            @MainActor func canMark() -> Bool {
+                workspace.markButtonAction(.toggleTag, for: photo, in: .preview).isEnabled
+            }
+            #expect(!canMark())
+            let display = workspace.previewPresentation
+            try await eventually { host.layoutSubtreeIfNeeded(); return display.image != nil }
+            let owner = try #require(display.owner)
+            display.isActive = true
+            display.acknowledge(owner: owner, generation: display.generation, at: CACurrentMediaTime())
+            try await eventually { host.layoutSubtreeIfNeeded(); return canMark() }
+            // From the canvas, the overlay's first stops are Tag, Color and the first star.
+            window.recalculateKeyViewLoop()
+            for _ in 0..<3 { window.selectNextKeyView(nil) }
+            let firstStar = try #require(window.firstResponder as? NSView)
+            window.nextMark = firstStar.nextValidKeyView
+            workspace.reviewWindowDidClose(.preview)
+            host.layoutSubtreeIfNeeded()
+            #expect(!canMark())
+            #expect(!window.passedFocusToNextMark)
+            #expect(await session.saveCount == 0)
+        }
+    }
+
     func portrait(at url: URL) throws {
         let context = try #require(CGContext(data: nil, width: 3200, height: 1440, bitsPerComponent: 8, bytesPerRow: 0,
             space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))

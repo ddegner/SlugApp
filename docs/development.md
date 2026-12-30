@@ -36,14 +36,14 @@ Build this checkout and open `Build/Release/Slug:.app`, or open `SlugApp.xcodepr
 
 ## Versioning
 
-While Slug: is at `0.X.Y`, the main app and Slug: Server share the same minor release `0.X`. Choose the increase in [Version.xcconfig](../Config/Version.xcconfig) from the changes since the last push.
+While Slug: is at `0.X.Y`, choose the next `MARKETING_VERSION` in [Version.xcconfig](../Config/Version.xcconfig) by checking compatibility with Slug: Server in both directions.
 
-- **Any feature change or breaking change in either product** increases `X` and resets `Y` to zero. For example, 0.2.7 becomes 0.3.0.
-- **Compatible fixes and maintenance only** increase `Y`. For example, 0.2.7 becomes 0.2.8.
+- **Increase the patch number `Y` by default.** This includes new features, interface changes, fixes and maintenance when either the Mac app or the server can update first. For example, 0.7.0 becomes 0.7.1.
+- **Increase the minor number `X` only when a change breaks compatibility between Slug: and Slug: Server.** Reset `Y` to zero and coordinate both upgrades. For example, if a new command or recovery record makes either upgrade order unsafe, 0.7.1 becomes 0.8.0.
 
-Increase `CURRENT_PROJECT_VERSION` once per pushed change set as usual. Count a prepared increase once. The app and its RAW helper must match exactly.
+The [server check](design-reference.md#slug-server) accepts different patches only when the first two version numbers match. Test the new app with earlier server patches and the new server with earlier app patches. Commands, stored receipts and Undo must work in both directions.
 
-The [server check](design-reference.md#slug-server) accepts any two patches of the same major and minor release starting with 0.2.0. Update existing 0.1.x installations and their clients together for this transition. Keep commands, stored receipts and Undo compatible across patches.
+Check both version numbers against the last push. Increase `CURRENT_PROJECT_VERSION` once per pushed change set and count a prepared increase once. The app and its RAW helper must match exactly.
 
 ## Build and test
 
