@@ -159,6 +159,26 @@ private extension RemoteCommand {
     }
 }
 
+extension MediaPipeline {
+    /// A larger preview may have arrived while this batch was waiting.
+    /// Resolve each photo independently and preserve the order of the misses.
+    func cachedServerPreviews(_ photos: [RemotePhoto], namespace: String, size: Int, preferPrimary: Bool) throws
+        -> (images: [String: ReviewImage], missing: [RemotePhoto]) {
+        var results = [String: ReviewImage](), missing = [RemotePhoto]()
+        var revisions = [String: String]()
+        for row in photos {
+            try Task.checkCancellation()
+            if let previous = revisions.updateValue(row.revision, forKey: row.id) {
+                guard previous == row.revision else { throw RemoteError("Conflicting preview revisions.") }
+                continue
+            }
+            if let image = serverImage(row, namespace: namespace, size: size, preferPrimary: preferPrimary) { results[row.id] = image }
+            else { missing.append(row) }
+        }
+        return (results, missing)
+    }
+}
+
 public actor SlugClient {
     private let media: MediaPipeline
     private let channel: ServerChannel
@@ -272,24 +292,18 @@ public actor SlugClient {
     public func images(_ photos: [RemotePhoto], size: Int, preferPrimary: Bool = false) async throws -> [String: ReviewImage] {
         let token = generation, current = session, key = listingKey
         guard await channel.session == current else { throw RemoteError("Connection required.") }
-        var results = [String: ReviewImage](), missing = [RemotePhoto]()
-        var revisions = [String: String]()
-        for row in photos {
-            if let previous = revisions.updateValue(row.revision, forKey: row.id) {
-                guard previous == row.revision else { throw RemoteError("Conflicting preview revisions.") }
-                continue
-            }
-            if let image = await media.serverImage(row, namespace: key, size: size, preferPrimary: preferPrimary) { results[row.id] = image }
-            else { missing.append(row) }
-        }
+        let batch = try await media.cachedServerPreviews(photos, namespace: key, size: size, preferPrimary: preferPrimary)
+        var results = batch.images
         try Task.checkCancellation()
         guard generation == token, session == current else { throw CancellationError() }
-        if !missing.isEmpty {
-            let request = RemoteCommand.previews(ids: missing.map(\.id), size: size, preferPrimary: preferPrimary, revisions: revisions)
+        if !batch.missing.isEmpty {
+            let revisions = Dictionary(uniqueKeysWithValues: batch.missing.map { ($0.id, $0.revision) })
+            let request = RemoteCommand.previews(ids: batch.missing.map(\.id), size: size,
+                                                 preferPrimary: preferPrimary, revisions: revisions)
             guard case .previews(let data) = try await command(request) else {
                 throw RemoteError("No preview response.")
             }
-            for photo in missing {
+            for photo in batch.missing {
                 if let bytes = data[photo.id] {
                     results[photo.id] = await media.serverImage(photo, namespace: key, size: size, preferPrimary: preferPrimary, received: bytes)
                 }

@@ -659,6 +659,88 @@ struct MediaPipelineTests {
         await #expect(throws: RemoteError.self) { try await offline.images([original], size: 384) }
     }
 
+    @Test func cachedServerPreviewsReduceOnlyMissingThumbnailsAndReuseTheLargerFileOnDisk() async throws {
+        let dir = testTemporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let cache = dir.appending(path: "cache")
+        let media = MediaPipeline(cacheDirectory: cache)
+        let scope = "peer|root|renderer|photos"
+        let photos = (0..<4).map { index in
+            RemotePhoto(id: "\(index)", files: [RemoteFile(name: "\(index).jpg", kind: .raster,
+                revision: "v1", bytes: 123, modified: .distantPast)], ambiguous: false)
+        }
+        for (row, size) in zip(photos, [2048, 512, 384]) {
+            let url = dir.appending(path: row.name)
+            try writeRaster(at: url, type: .jpeg, width: size / 2, height: size, orientation: .up)
+            let bytes = try Data(contentsOf: url)
+            _ = try #require(await media.serverImage(row, namespace: scope, size: size, received: bytes))
+        }
+        let before = try FileManager.default.contentsOfDirectory(atPath: cache.path).sorted()
+        #expect(before.count == 3)
+        let batch = try await media.cachedServerPreviews(photos + [photos[1]], namespace: scope,
+                                                         size: 384, preferPrimary: false)
+        #expect(batch.missing == [photos[3]])
+        #expect(batch.images.count == 3)
+        for image in batch.images.values {
+            #expect(image.pixelWidth == 192 && image.pixelHeight == 384 && !image.isNativeResolution)
+        }
+        let repeatImage = await media.serverImage(photos[0], namespace: scope, size: 384)
+        #expect(repeatImage?.image === batch.images["0"]?.image)
+        let reduced = try #require(await media.serverImage(photos[0], namespace: scope, size: 512))
+        #expect(reduced.pixelHeight == 512)
+        // A new pipeline has only the original three JPEGs to work from.
+        let reopened = MediaPipeline(cacheDirectory: cache)
+        let replay = try await reopened.cachedServerPreviews(Array(photos.prefix(3)), namespace: scope,
+                                                             size: 384, preferPrimary: false)
+        #expect(replay.missing.isEmpty && replay.images.count == 3)
+        #expect(replay.images.values.allSatisfy { $0.pixelWidth == 192 && $0.pixelHeight == 384 })
+        #expect(try FileManager.default.contentsOfDirectory(atPath: cache.path).sorted() == before)
+        try await reopened.forgetServerCache(peer: "peer")
+        #expect(await reopened.serverImage(photos[0], namespace: scope, size: 384) == nil)
+    }
+
+    @Test func serverReductionRequiresCurrentUnambiguousPixelsAndRoomForTheThumbnail() async throws {
+        let dir = testTemporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let url = dir.appending(path: "photo.jpg")
+        try writeRaster(at: url, type: .jpeg, width: 1024, height: 512, orientation: .up)
+        let data = try Data(contentsOf: url)
+        let scope = "peer|root|renderer|photos"
+        let media = MediaPipeline(cacheDirectory: dir.appending(path: "cache"))
+        func file(_ version: String) -> RemoteFile {
+            RemoteFile(name: "photo.jpg", kind: .raster, revision: version, bytes: Int64(data.count), modified: .distantPast)
+        }
+        let row = RemotePhoto(id: "1", files: [file("v1")], ambiguous: false)
+        let changed = RemotePhoto(id: "1", files: [file("v2")], ambiguous: false)
+        let raw = RemoteFile(name: "photo.arw", kind: .raw, revision: "raw", bytes: 10, modified: .distantPast)
+        let pair = RemotePhoto(id: "2", files: [raw, file("v1")], ambiguous: false)
+        let ambiguous = RemotePhoto(id: "3", files: [file("v1")], ambiguous: true)
+        for photo in [row, pair, ambiguous] {
+            _ = try #require(await media.serverImage(photo, namespace: scope, size: 2048, received: data))
+        }
+        #expect(await media.serverImage(row, namespace: scope + "/other", size: 384) == nil)
+        #expect(await media.serverImage(row, namespace: scope, size: 384, preferPrimary: true) == nil)
+        #expect(await media.serverImage(row, namespace: scope, size: 1280) == nil)
+        #expect(await media.serverImage(changed, namespace: scope, size: 384) == nil)
+        #expect(await media.serverImage(pair, namespace: scope, size: 384) == nil)
+        #expect(await media.serverImage(ambiguous, namespace: scope, size: 384) == nil)
+        await #expect(throws: RemoteError.self) {
+            try await media.cachedServerPreviews([row, changed], namespace: scope, size: 512, preferPrimary: false)
+        }
+        try writeJPEG(at: url, orientation: .up)
+        let tiny = try Data(contentsOf: url)
+        _ = try #require(await media.serverImage(changed, namespace: scope, size: 2048, received: tiny))
+        #expect(await media.serverImage(changed, namespace: scope, size: 384) == nil)
+        await media.handleMemoryPressure(.critical)
+        #expect(await media.serverImage(row, namespace: scope, size: 384) == nil)
+        await media.handleMemoryPressure(.normal)
+        #expect(await media.serverImage(row, namespace: scope, size: 384)?.pixelWidth == 384)
+        let limited = MediaPipeline(cacheDirectory: dir.appending(path: "cache"), memoryLimit: 4096)
+        #expect(await limited.serverImage(row, namespace: scope, size: 384) == nil)
+    }
+
     private func writeJPEG(at url: URL, orientation: CGImagePropertyOrientation) throws {
         try writeRaster(at: url, type: .jpeg, width: 96, height: 48, orientation: orientation)
     }

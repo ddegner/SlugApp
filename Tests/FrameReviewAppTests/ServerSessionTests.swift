@@ -53,6 +53,9 @@ actor InProcessServer: ServerSession {
     var reads = [String]()
     var fieldBatches = [[String]]()
     var previews = [Int]()
+    private var heldPreviewSizes = Set<Int>()
+    private var usePreviewCache = false
+    func holdPreviews(_ sizes: Set<Int>) { heldPreviewSizes = sizes }
     var previewGroups = [[String]]()
     var preferredPrimary = [Bool]()
     var downloads = [[String]]()
@@ -88,7 +91,10 @@ actor InProcessServer: ServerSession {
     func refuseNextSave() { refuseSave = true }
     func delayReads(_ value: Bool) { delayFields = value }
     func holdSaves(_ value: Bool) { holdSaveResponse = value }
-    func renderPreviews(using media: MediaPipeline) { previewMedia = media }
+    func renderPreviews(using media: MediaPipeline, withCache: Bool = false) {
+        previewMedia = media
+        usePreviewCache = withCache
+    }
 
     private var appVersion = SlugWire.version
 
@@ -198,16 +204,31 @@ actor InProcessServer: ServerSession {
     }
 
     func images(_ photos: [RemotePhoto], size: Int, preferPrimary: Bool) async throws -> [String: ReviewImage] {
-        previews.append(size)
-        previewGroups.append(photos.map(\.id))
-        preferredPrimary.append(preferPrimary)
-        try await Task.sleep(for: .milliseconds(30))
-        let revisions = Dictionary(photos.map { ($0.id, $0.revision) }, uniquingKeysWith: { first, _ in first })
-        guard let previewMedia,
-              case .previews(let data) = try await command(.previews(ids: photos.map(\.id), size: size,
-                  preferPrimary: preferPrimary, revisions: revisions)) else { return [:] }
         var result = [String: ReviewImage]()
-        for photo in photos {
+        var missing = photos
+        if usePreviewCache, let previewMedia {
+            let batch = try await previewMedia.cachedServerPreviews(photos, namespace: peerID, size: size,
+                                                                   preferPrimary: preferPrimary)
+            result = batch.images
+            missing = batch.missing
+            if missing.isEmpty { return result }
+        }
+        previews.append(size)
+        previewGroups.append(missing.map(\.id))
+        preferredPrimary.append(preferPrimary)
+        if heldPreviewSizes.contains(size) {
+            let deadline = ContinuousClock.now + .seconds(10)
+            while heldPreviewSizes.contains(size), ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(2))
+            }
+            try #require(!heldPreviewSizes.contains(size))
+        }
+        try await Task.sleep(for: .milliseconds(30))
+        let revisions = Dictionary(missing.map { ($0.id, $0.revision) }, uniquingKeysWith: { first, _ in first })
+        guard let previewMedia,
+              case .previews(let data) = try await command(.previews(ids: missing.map(\.id), size: size,
+                  preferPrimary: preferPrimary, revisions: revisions)) else { return [:] }
+        for photo in missing {
             if let bytes = data[photo.id] {
                 result[photo.id] = await previewMedia.serverImage(photo, namespace: peerID, size: size, preferPrimary: preferPrimary, received: bytes)
             }

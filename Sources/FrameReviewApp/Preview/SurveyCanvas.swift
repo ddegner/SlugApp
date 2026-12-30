@@ -297,8 +297,11 @@ private struct SurveyPhoto: View {
             failed = false
             if let cached { publish(cached, for: plan.fit); return }
             if let image, frame == nil { publish(image, for: plan.quick) }
-            if image == nil, let quick = try? await workspace.media.image(for: plan.quick, priority: .visible) {
-                publish(quick, for: plan.quick)
+            if image == nil {
+                let quick = try? await workspace.media.displayImage(for: plan.quick, priority: .visible) {
+                    publish($0, for: plan.quick)
+                }
+                if let quick { publish(quick, for: plan.quick) }
             }
             guard !Task.isCancelled else { return }
             if let fit = try? await workspace.media.image(for: plan.fit, priority: active ? .preview : .visible) {

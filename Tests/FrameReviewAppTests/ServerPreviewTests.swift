@@ -1,5 +1,7 @@
+import AppKit
 import Foundation
-import FrameReviewCore
+import SwiftUI
+@testable import FrameReviewCore
 import Testing
 @testable import FrameReviewApp
 
@@ -20,6 +22,128 @@ extension ServerSessionTests {
             await #expect(throws: (any Error).self) { try await browser.list([], peer: "other") }
             #expect(await session.connections == 1)
             await session.disconnect()
+        }
+    }
+
+    @Test(arguments: [384, 512, 2048])
+    func remoteViewsShareTheFirstPixelsAndFinishAtTheirOwnSizes(first: Int) async throws {
+        try await fixture { root, workspace, session, server in
+            try portrait(at: root.appending(path: "A0.jpg"))
+            server.open([])
+            try await eventually { !server.loading && server.connected }
+            let tab = server.tab, media = workspace.media
+            let photo = try #require(tab.focused)
+            await session.renderPreviews(using: media, withCache: true)
+            workspace.defaults.set(false, forKey: "reviewPreviewShowsDetails")
+            tab.mode = .preview
+            let sheet = reviewRequest(photo, representation: .thumbnail, pixels: 512, pairedJPEG: true)
+            let strip = PreviewRequestPlan.quickRequest(for: photo, pairedJPEG: true)
+            let fit = reviewRequest(photo, representation: .fit, pixels: 2048, pairedJPEG: true)
+            let detail = await PreviewRequestPlan.detailRequest(for: photo).inspectionRequest()
+            let lead = first == 2048 ? fit : first == 512 ? sheet : strip
+            // Hold one transfer in flight before mounting the other views. Let
+            // the production queue choose the next request with no reordering.
+            await session.holdPreviews([384, 512, 2048])
+            let work = Task { try await media.image(for: lead, priority: .visible) }
+            defer { work.cancel() }
+            let deadline = ContinuousClock.now + .seconds(5)
+            while await session.previews.isEmpty, ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(2))
+            }
+            try #require(await session.previews == [first])
+            workspace.select(photo.id, surfaceMode: .preview)
+            let selection = tab.selection
+            let tile = PhotoTile(nibName: nil, bundle: nil)
+            tile.show(capture: photo, request: sheet, selected: false, focused: true,
+                      workspace: workspace, lease: tab.lease, tab: tab)
+            let frame = NSRect(x: 0, y: 0, width: 1080, height: 760)
+            let host = NSHostingView(rootView: PreviewWindowView(workspace: workspace).environment(\.displayScale, 2))
+            let window = PreviewReplayWindow(contentRect: frame, styleMask: [.titled], backing: .buffered, defer: true)
+            defer { workspace.windowRouter.register(nil, as: .preview); window.orderOut(nil); window.contentView = nil }
+            host.frame = frame
+            workspace.windowRouter.register(window, as: .preview)
+            window.contentView = host
+            let viewer = workspace.previewPresentation
+            try await eventually {
+                host.layoutSubtreeIfNeeded()
+                return viewer.surface != nil && media.waitingDisplayCount >= 3
+            }
+            #expect(viewer.image == nil && tile.thumbnailImage == nil)
+            let bounds = viewer.surface?.bounds.size
+            await session.holdPreviews(Set([384, 512, 2048]).subtracting([first]))
+            let early = try await work.value
+            try await eventually {
+                host.layoutSubtreeIfNeeded()
+                return viewer.image === early.image && tile.thumbnailImage != nil
+            }
+            if first != 2048 {
+                #expect(tile.thumbnailImage === early.image)
+                #expect(media.peekCachedImage(for: fit) == nil)
+            }
+            if first == 384 {
+                #expect(tile.imageState == .needsLoad && media.peekCachedGridThumbnail(for: sheet) == nil)
+            }
+            #expect(viewer.target?.captureID == photo.id)
+            await session.holdPreviews([])
+            try await eventually {
+                host.layoutSubtreeIfNeeded()
+                return viewer.image?.height == 2048 && tile.thumbnailImage?.height == 512 &&
+                    media.peekCachedImage(for: strip)?.pixelHeight == 384 && media.waitingDisplayCount == 0
+            }
+            #expect(viewer.surface?.bounds.size == bounds)
+            #expect(viewer.image === media.peekCachedImage(for: fit)?.image)
+            #expect(tile.thumbnailImage === media.peekCachedImage(for: sheet)?.image)
+            #expect(tab.focus == photo.id && tab.selection == selection)
+            #expect(media.peekCachedImage(for: detail) == nil)
+            #expect(await session.downloads.isEmpty)
+            let expected = first == 2048 ? [2048] : [first, 2048]
+            #expect(await session.previews == expected)
+        }
+    }
+
+    @Test func borrowedThumbnailsStopAtReuseAndCannotCrossPhotoOrSource() async throws {
+        try await fixture(count: 2) { root, workspace, session, server in
+            try portrait(at: root.appending(path: "A0.jpg"))
+            try Data("Unsupported RAW".utf8).write(to: root.appending(path: "A0.ARW"))
+            server.open([])
+            try await eventually { !server.loading && server.connected }
+            let tab = server.tab, media = workspace.media
+            let pair = try #require(tab.visible.first { $0.raster != nil && $0.primary.kind == .raw })
+            let other = try #require(tab.visible.first { $0.id != pair.id })
+            await session.renderPreviews(using: media, withCache: true)
+            let primary = PreviewRequestPlan.quickRequest(for: pair, pairedJPEG: false)
+            let sheet = reviewRequest(pair, representation: .thumbnail, pixels: 512, pairedJPEG: true)
+            let quick = PreviewRequestPlan.quickRequest(for: pair, pairedJPEG: true)
+            let otherQuick = PreviewRequestPlan.quickRequest(for: other, pairedJPEG: true)
+            _ = try await media.image(for: primary, priority: .preview)
+            await session.holdPreviews([384, 512])
+            let tile = PhotoTile(nibName: nil, bundle: nil)
+            tile.show(capture: pair, request: sheet, selected: false, focused: true,
+                      workspace: workspace, lease: tab.lease, tab: tab)
+            try await eventually { media.waitingDisplayCount == 1 }
+            #expect(tile.thumbnailImage == nil)
+            tile.prepareForReuse()
+            let request = Task { try await media.image(for: sheet, priority: .preview) }
+            defer { request.cancel() }
+            let end = ContinuousClock.now + .seconds(5)
+            while await session.previews.last != 512, ContinuousClock.now < end {
+                try await Task.sleep(for: .milliseconds(2))
+            }
+            try #require(await session.previews.last == 512)
+            tile.show(capture: other, request: otherQuick, selected: false, focused: false,
+                      workspace: workspace, lease: tab.lease, tab: tab)
+            await session.holdPreviews([384])
+            let larger = try await request.value
+            #expect(tile.thumbnailImage == nil)
+            let late = PhotoTile(nibName: nil, bundle: nil)
+            late.show(capture: pair, request: quick, selected: false, focused: false,
+                      workspace: workspace, lease: tab.lease, tab: tab)
+            #expect(late.thumbnailImage === larger.image && late.imageState == .needsLoad)
+            #expect(media.peekCachedImage(for: quick) == nil)
+            server.open([])
+            await session.holdPreviews([])
+            try await eventually { !server.loading && server.connected && media.waitingDisplayCount == 0 }
+            #expect(tile.thumbnailImage == nil && media.peekCachedImage(for: quick) == nil)
         }
     }
 

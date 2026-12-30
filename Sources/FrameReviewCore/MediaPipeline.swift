@@ -366,6 +366,12 @@ public actor MediaPipeline {
         }
     }
 
+    private struct WaitingDisplay: Sendable {
+        let size: Int
+        let includeFit: Bool
+        let show: @MainActor @Sendable (ReviewImage) -> Void
+    }
+
     private struct DecodedCache: Sendable {
         var entries: [ReviewImageRequest: CacheEntry] = [:]
         var renditions: [RenditionIdentity: Set<ReviewImageRequest>] = [:]
@@ -378,6 +384,22 @@ public actor MediaPipeline {
         private var serverKeys: [RenditionIdentity: [Int: ReviewImageRequest]] = [:]
         private var serverFiles: [ReviewImageRequest: RenditionIdentity] = [:]
         private(set) var serverGeneration = UUID()
+        var waitingDisplays: [RenditionIdentity: [UUID: WaitingDisplay]] = [:]
+
+        mutating func stopWaiting(_ token: UUID, for file: RenditionIdentity) {
+            waitingDisplays[file]?[token] = nil
+            if waitingDisplays[file]?.isEmpty == true { waitingDisplays[file] = nil }
+        }
+
+        /// A borrowed bitmap never becomes an alias for the requested size.
+        mutating func interimImage(for request: ReviewImageRequest, includeFit: Bool) -> ReviewImage? {
+            guard let keys = serverKeys[RenditionIdentity(request)] else { return nil }
+            if let thumbnail = thumbnail(for: request) { return thumbnail }
+            guard includeFit,
+                  let fit = keys[ReviewImageRequest.browsingFallbackPixels] ?? keys[ReviewImageRequest.maximumCameraPreviewPixels]
+            else { return nil }
+            return image(for: fit)
+        }
 
         mutating func remember(_ image: ReviewImage, for request: ReviewImageRequest) {
             guard let key = image.serverRequest, entries[key]?.value.image === image.image,
@@ -399,6 +421,7 @@ public actor MediaPipeline {
             for request in inspections.values.filter(\.requestsRemoteOriginal) { _ = remove(request) }
             serverKeys.removeAll()
             serverFiles.removeAll()
+            waitingDisplays.removeAll()
         }
 
         mutating func image(for request: ReviewImageRequest) -> ReviewImage? {
@@ -571,6 +594,9 @@ public actor MediaPipeline {
     private var memoryPressure = ReviewMemoryPressure.normal
     private var pressureWaiters: [UUID: AsyncStream<Void>.Continuation] = [:]
     var memoryPressureWaiterCount: Int { pressureWaiters.count }
+    nonisolated var waitingDisplayCount: Int {
+        memory.withLock { $0.waitingDisplays.values.reduce(0) { $0 + $1.count } }
+    }
 
     public init(
         cacheDirectory: URL? = nil,
@@ -592,9 +618,51 @@ public actor MediaPipeline {
         remoteSource.withLock { $0 = source }
     }
 
-    public nonisolated func rememberServerImage(_ image: ReviewImage, for request: ReviewImageRequest) {
+    /// Only validated results from the active review reach this point. Deliver
+    /// once, outside the cache lock, to blank views of the same file and revision.
+    @MainActor public func rememberServerImage(_ image: ReviewImage, for request: ReviewImageRequest) {
         guard request.url.scheme == "slug" else { return }
-        memory.withLock { $0.remember(image, for: request) }
+        let displays = memory.withLock { cache -> [WaitingDisplay] in
+            cache.remember(image, for: request)
+            let file = RenditionIdentity(request)
+            guard let waiting = cache.waitingDisplays[file],
+                  request.representation == .thumbnail || request.representation.isFit else { return [] }
+            var ready = [WaitingDisplay]()
+            for (token, display) in waiting where display.includeFit || !request.representation.isFit {
+                cache.stopWaiting(token, for: file)
+                if display.size != request.serverPreviewSize { ready.append(display) }
+            }
+            return ready
+        }
+        for display in displays { display.show(image) }
+    }
+
+    /// The quick image in Preview and the thumbnail views use the same path.
+    /// Keep the original request and its priority, even when lending pixels.
+    @MainActor public func displayImage(
+        for request: ReviewImageRequest, priority: ReviewImagePriority,
+        useLocalGridParallelism: Bool = false, includeFit: Bool = false,
+        showInterim: @escaping @MainActor @Sendable (ReviewImage) -> Void
+    ) async throws -> ReviewImage {
+        guard request.url.scheme == "slug", request.representation == .thumbnail, !priority.isSpeculative else {
+            return try await image(for: request, priority: priority, useLocalGridParallelism: useLocalGridParallelism)
+        }
+        try Task.checkCancellation()
+        let file = RenditionIdentity(request), token = UUID()
+        let interim = memory.withLock { cache -> ReviewImage? in
+            if cache.image(for: request) != nil { return nil }
+            if let image = cache.interimImage(for: request, includeFit: includeFit) { return image }
+            cache.waitingDisplays[file, default: [:]][token] = WaitingDisplay(
+                size: request.serverPreviewSize, includeFit: includeFit, show: showInterim)
+            return nil
+        }
+        if let interim { showInterim(interim) }
+        defer { memory.withLock { $0.stopWaiting(token, for: file) } }
+        return try await withTaskCancellationHandler {
+            try await image(for: request, priority: priority)
+        } onCancel: {
+            self.memory.withLock { $0.stopWaiting(token, for: file) }
+        }
     }
 
     public nonisolated func clearServerImageReferences() {
@@ -1534,32 +1602,94 @@ extension MediaPipeline {
         return try await image(for: detail, priority: priority, cacheResult: false)
     }
 
-    /// Use the same decoded LRU and disk eviction queue as local photographs.
-    func serverImage(_ photo: RemotePhoto, namespace: String, size: Int, preferPrimary: Bool = false,
-                     received: Data? = nil) -> ReviewImage? {
+    private func serverRequest(_ photo: RemotePhoto, namespace: String, prefix: String,
+                               size: Int, preferPrimary: Bool) -> ReviewImageRequest? {
         let parts = [namespace, photo.id, String(size), preferPrimary ? "primary" : "developed"] +
             photo.files.filter(\.kind.isImage).flatMap { [$0.name, $0.revision] }
         guard let encoded = try? JSONEncoder().encode(parts) else { return nil }
         let key = SHA256.hash(data: encoded).map { String(format: "%02x", $0) }.joined()
-        let prefix = accountPrefix(namespace)
         guard let url = URL(string: "slug://preview/" + prefix + key) else { return nil }
-        let request = ReviewImageRequest(url: url, revision: key, isRAW: false,
+        return ReviewImageRequest(url: url, revision: key, isRAW: false,
             representation: size <= 512 ? .thumbnail : .fit, maximumPixelSize: size)
-        if let image = peekCachedImage(for: request) { return image }
-        guard let data = received ?? disk?.remoteData(key: key, prefix: prefix), data.count <= 8 << 20,
-              let decoder = CGImageSourceCreateWithData(data as CFData, nil),
-              CGImageSourceGetType(decoder) == UTType.jpeg.identifier as CFString,
-              let info = CGImageSourceCopyPropertiesAtIndex(decoder, 0, nil) as? [CFString: Any],
-              let width = info[kCGImagePropertyPixelWidth] as? Int, let height = info[kCGImagePropertyPixelHeight] as? Int,
-              min(width, height) > 0, max(width, height) <= size,
-              let pixels = CGImageSourceCreateImageAtIndex(decoder, 0, [kCGImageSourceShouldCacheImmediately:true] as CFDictionary)
-        else { return nil }
-        let image = ReviewImage(image: pixels, source: .raster, serverRequest: request)
-        if received != nil { _ = disk?.remoteData(key: key, prefix: prefix, storing: data) }
+    }
+
+    /// Use the same decoded LRU and disk eviction queue as local photographs.
+    func serverImage(_ photo: RemotePhoto, namespace: String, size: Int, preferPrimary: Bool = false,
+                     received: Data? = nil) -> ReviewImage? {
+        let prefix = accountPrefix(namespace)
+        guard let request = serverRequest(photo, namespace: namespace, prefix: prefix, size: size,
+                                          preferPrimary: preferPrimary) else { return nil }
+        if let image = peekCachedImage(for: request), !image.skipsDiskCache || received == nil { return image }
+        let image: ReviewImage
+        if let data = received ?? disk?.remoteData(key: request.revision, prefix: prefix) {
+            guard let pixels = Self.serverPixels(data, limit: size) else { return nil }
+            image = ReviewImage(image: pixels, source: .raster, serverRequest: request)
+            if received != nil { _ = disk?.remoteData(key: request.revision, prefix: prefix, storing: data) }
+        } else {
+            guard let pixels = localServerThumbnail(photo, namespace: namespace, prefix: prefix,
+                                                    size: size, preferPrimary: preferPrimary) else { return nil }
+            image = ReviewImage(image: pixels, source: .raster, skipsDiskCache: true, serverRequest: request)
+        }
         if image.cost <= memoryLimit - reservedCost - diskWriteCost {
             evictDecodedImages(toFit: image.cost)
             memory.withLock { $0.insert(image, for: request) }
         }
         return image
+    }
+
+    /// The preview queue reaches here just before sending a batch. Only a
+    /// thumbnail can finish locally. Paired files can fall back to a different
+    /// member on the worker, so keep their normal source-specific requests.
+    private func localServerThumbnail(_ photo: RemotePhoto, namespace: String, prefix: String,
+                                      size: Int, preferPrimary: Bool) -> CGImage? {
+        guard size == 384 || size == 512, !photo.ambiguous, photo.files.filter(\.kind.isImage).count == 1,
+              !Task.isCancelled, memoryPressure == .normal, size * size * 4 <= memoryLimit - reservedCost - diskWriteCost
+        else { return nil }
+        let sizes = [512, ReviewImageRequest.browsingFallbackPixels, ReviewImageRequest.maximumCameraPreviewPixels]
+        for larger in sizes where larger > size {
+            guard let source = serverRequest(photo, namespace: namespace, prefix: prefix, size: larger,
+                                             preferPrimary: preferPrimary) else { continue }
+            // Always start from the server rendition. Never resize a local reduction again.
+            if let decoded = peekCachedImage(for: source), !decoded.skipsDiskCache {
+                if let pixels = Self.reduce(decoded.image, to: size) { return pixels }
+            } else if let data = disk?.remoteData(key: source.revision, prefix: prefix),
+                      let pixels = Self.serverPixels(data, limit: larger, thumbnail: size) {
+                return pixels
+            }
+        }
+        return nil
+    }
+
+    private static func serverPixels(_ data: Data, limit: Int, thumbnail: Int? = nil) -> CGImage? {
+        guard data.count <= 8 << 20,
+              let decoder = CGImageSourceCreateWithData(data as CFData, nil),
+              CGImageSourceGetType(decoder) == UTType.jpeg.identifier as CFString,
+              let info = CGImageSourceCopyPropertiesAtIndex(decoder, 0, nil) as? [CFString: Any],
+              let width = info[kCGImagePropertyPixelWidth] as? Int, let height = info[kCGImagePropertyPixelHeight] as? Int,
+              min(width, height) > 0, max(width, height) <= limit else { return nil }
+        guard let thumbnail else {
+            return CGImageSourceCreateImageAtIndex(decoder, 0, [kCGImageSourceShouldCacheImmediately: true] as CFDictionary)
+        }
+        // The worker already applied orientation. Decode directly at thumbnail
+        // size without keeping a second full Fit bitmap or re-encoding a JPEG.
+        guard max(width, height) >= thumbnail,
+              let pixels = CGImageSourceCreateThumbnailAtIndex(decoder, 0, [
+                  kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceShouldCacheImmediately: true,
+                  kCGImageSourceThumbnailMaxPixelSize: thumbnail
+              ] as CFDictionary), max(pixels.width, pixels.height) == thumbnail else { return nil }
+        return pixels
+    }
+
+    private static func reduce(_ source: CGImage, to size: Int) -> CGImage? {
+        let edge = max(source.width, source.height)
+        guard edge >= size else { return nil }
+        let width = max(1, (source.width * size + edge / 2) / edge)
+        let height = max(1, (source.height * size + edge / 2) / edge)
+        let space = source.colorSpace?.model == .rgb ? source.colorSpace : CGColorSpace(name: CGColorSpace.sRGB)
+        guard let space, let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8,
+            bytesPerRow: 0, space: space, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { return nil }
+        context.interpolationQuality = .high
+        context.draw(source, in: CGRect(x: 0, y: 0, width: width, height: height))
+        return context.makeImage()
     }
 }

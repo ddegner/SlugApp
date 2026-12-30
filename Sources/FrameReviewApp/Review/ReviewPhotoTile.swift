@@ -260,9 +260,15 @@ final class PhotoTile: NSCollectionViewItem {
                         try await Task.sleep(for: .milliseconds(60))
                     }
                 }
-                let result = try await workspace.media.image(
-                    for: request, priority: priority, useLocalGridParallelism: useLocalGridParallelism
-                )
+                let result = try await workspace.media.displayImage(
+                    for: request, priority: priority, useLocalGridParallelism: useLocalGridParallelism, includeFit: focused
+                ) { [weak self] interim in
+                    guard let self, self.request == request, imageLease === lease, captureID == capture.id,
+                          load != nil, pixelsView.image == nil else { return }
+                    pixelsView.image = interim.image
+                    updateThumbnailPresentation()
+                    imageReady?()
+                }
                 guard !Task.isCancelled, let self, self.request == request else { return }
                 display(result)
                 load = nil

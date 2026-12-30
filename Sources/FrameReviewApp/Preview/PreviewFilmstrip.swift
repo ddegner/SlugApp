@@ -382,6 +382,7 @@ private struct PreviewFilmstripTile: View, Equatable {
     let choose: (Bool, NSEvent.ModifierFlags) -> Void
     let aspect: (CGFloat) -> Void
     @State private var rendition: (request: ReviewImageRequest, image: ReviewImage)?
+    @State private var interim: (request: ReviewImageRequest, lease: ObjectIdentifier, pixels: CGImage)?
     @State private var failedRequest: ReviewImageRequest?
     @State private var renameSession: RenameSession?
     @State private var pointer: FilmstripPointerSelection?
@@ -410,7 +411,9 @@ private struct PreviewFilmstripTile: View, Equatable {
         let loadPriority = repeating && image != nil ? nil : priority
         let entry = workspace.marksStore.entry(for: capture.id)
         VStack(spacing: 0) {
-            ReviewFittedPhoto(image: image?.image, filmstrip: true)
+            // Temporary pixels change neither the strip geometry nor the drag image.
+            let borrowed = interim?.request == request && interim?.lease == ObjectIdentifier(lease) ? interim?.pixels : nil
+            ReviewFittedPhoto(image: image?.image ?? borrowed, filmstrip: true)
                 .overlay(alignment: .topTrailing) { FilmstripMarks(entry: entry, width: width).padding(6) }
             filename.frame(height: OriginalAspectGeometry.filmstripNameHeight)
         }
@@ -440,7 +443,7 @@ private struct PreviewFilmstripTile: View, Equatable {
                     }
                 })
         .onChange(of: workspace.hasReviewModal) { _, presented in if presented { pointer?.cancel() } }
-        .onDisappear { pointer?.cancel(); pointer = nil }
+        .onDisappear { pointer?.cancel(); pointer = nil; interim = nil }
         .modifier(PreviewOutgoingDrag(workspace: workspace, capture: capture, enabled: renameSession == nil, image: image?.image))
         .contextMenu {
             if workspace.activeTab === tab, !workspace.hasReviewModal {
@@ -458,16 +461,22 @@ private struct PreviewFilmstripTile: View, Equatable {
             if let size { aspect(size.width / max(1, size.height)) }
         }
         .task(id: ThumbnailWork(request: request, lease: ObjectIdentifier(lease), priority: loadPriority)) {
+            interim = nil
             guard let priority = loadPriority else { return }
             defer { withExtendedLifetime(lease) {} }
             let value =
                 if let cached { cached } else {
-                    try? await workspace.media.image(for: request, priority: priority)
+                    try? await workspace.media.displayImage(for: request, priority: priority, includeFit: current) { early in
+                        guard image == nil, tab.lease === lease, tab.byID[capture.id]?.imageIdentity == capture.imageIdentity
+                        else { return }
+                        interim = (request, ObjectIdentifier(lease), early.image)
+                    }
                 }
             guard !Task.isCancelled, tab.lease === lease, tab.byID[capture.id]?.imageIdentity == capture.imageIdentity else { return }
             guard let value else { failedRequest = request; return }
             failedRequest = nil
             rendition = (request, value)
+            interim = nil
         }
     }
 

@@ -144,12 +144,16 @@ final class PreviewLoader {
                 } else {
                     quickWork = Task(priority: .userInitiated) { [weak self] in
                         defer { withExtendedLifetime(lease) {} }
-                        guard let image = try? await media.image(for: quickRequest, priority: .preview),
-                              let self, !Task.isCancelled, self.target == target, generation == stamp,
-                              quick == quickRequest, rendered == nil else { return }
-                        quickPreview = PreviewLoadedFrame(captureID: target.captureID, request: quickRequest,
-                                                          image: image, leaseID: target.lease)
-                        quickWork = nil
+                        let show: @MainActor @Sendable (ReviewImage) -> Void = { [weak self] image in
+                            guard let self, self.target == target, generation == stamp,
+                                  quick == quickRequest, rendered == nil else { return }
+                            quickPreview = PreviewLoadedFrame(captureID: target.captureID, request: quickRequest,
+                                                              image: image, leaseID: target.lease)
+                        }
+                        let image = try? await media.displayImage(for: quickRequest, priority: .preview, showInterim: show)
+                        guard let image, !Task.isCancelled else { return }
+                        show(image)
+                        self?.quickWork = nil
                     }
                 }
             }
