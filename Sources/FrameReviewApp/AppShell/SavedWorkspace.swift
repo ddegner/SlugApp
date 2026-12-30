@@ -72,7 +72,7 @@ extension SavedWorkspace {
         downloadTemplates = try? container.decodeIfPresent([ServerDownloadTemplate].self, forKey: .downloadTemplates)
         exportDestinations = try? container.decodeIfPresent(ExportDestinations.self, forKey: .exportDestinations)
         ingestOptions = try? container.decodeIfPresent(IngestOptions.self, forKey: .ingestOptions)
-        creatorDefaults = try container.decodeIfPresent(CaptionTemplate.self, forKey: .creatorDefaults)
+        creatorDefaults = try container.decodeIfPresent(CaptionTemplate.self, forKey: .creatorDefaults)?.creatorDefaultValues
         creatorDefaultsOrder = try? container.decodeIfPresent([MetadataTemplateField].self, forKey: .creatorDefaultsOrder)
         ingestDestinations = (try? container.decodeIfPresent([IngestDestination].self, forKey: .ingestDestinations)) ?? []
         lastIngestDestinations = try container.decodeIfPresent([FolderReference].self, forKey: .lastIngestDestinations)

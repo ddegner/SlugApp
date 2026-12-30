@@ -6,7 +6,7 @@ final class SettingsWindowUITests: XCTestCase {
     func testEscapeDismissesTheFieldEditorBeforeSettings() async throws {
         let fixture = try ReviewUIFixture()
         defer { fixture.stop() }
-        try await fixture.start(openPreview: false)
+        try await fixture.start(openPreview: false, selectFirstPhoto: false)
         let app = fixture.app
         app.typeKey(",", modifierFlags: .command)
         let window = app.windows.containing(.button, identifier: "Keyboard Shortcuts").firstMatch
@@ -15,12 +15,21 @@ final class SettingsWindowUITests: XCTestCase {
         creator.click()
         let edit = window.buttons["Edit Fields…"]
         try await fixture.wait { edit.isHittable }
+        let credit = window.textFields["Credit"]
+        let save = window.buttons["Save Details"]
+        credit.click()
+        credit.typeText("Studio")
+        try await fixture.wait { save.isEnabled }
         edit.click()
         let sheet = window.sheets.firstMatch
         try await fixture.wait { sheet.buttons["Cancel"].isHittable }
         app.typeKey(.escape, modifierFlags: [])
         try await fixture.wait { !sheet.exists && edit.isHittable }
-        window.textFields["Credit"].click()
+        XCTAssertEqual(credit.value as? String, "Studio")
+        credit.click()
+        app.typeKey("a", modifierFlags: .command)
+        app.typeKey(.delete, modifierFlags: [])
+        try await fixture.wait { !save.isEnabled }
         app.typeKey(.escape, modifierFlags: [])
         try await fixture.wait { !window.exists }
     }
@@ -36,7 +45,7 @@ final class SettingsWindowUITests: XCTestCase {
         let app = fixture.app
         app.launchEnvironment.removeValue(forKey: "FRAME_REVIEW_UI_SIDECAR")
         app.launchEnvironment["FRAME_REVIEW_UI_APPEARANCE"] = appearance.rawValue
-        try await fixture.start(openPreview: false)
+        try await fixture.start(openPreview: false, selectFirstPhoto: false)
         app.typeKey(",", modifierFlags: .command)
         let window = app.windows.containing(.button, identifier: "Keyboard Shortcuts").firstMatch
         try await fixture.wait { window.exists }
@@ -74,6 +83,9 @@ final class SettingsWindowUITests: XCTestCase {
                 let credit = window.textFields["Credit"]
                 try await fixture.wait { credit.isHittable && country.isHittable && heading.exists }
                 XCTAssertEqual(credit.label, "Credit")
+                XCTAssertEqual(window.checkBoxes.count, 0)
+                XCTAssertEqual(window.staticTexts["Credit"].frame.minX, credit.frame.minX, accuracy: 2)
+                XCTAssertGreaterThan(window.textFields["Copyright"].frame.height, credit.frame.height)
                 XCTAssertEqual(control.frame.midY, heading.frame.midY, accuracy: 2)
                 XCTAssertGreaterThan(control.frame.midX, window.frame.maxX - 60)
                 XCTAssertLessThan(control.frame.maxY, credit.frame.minY)

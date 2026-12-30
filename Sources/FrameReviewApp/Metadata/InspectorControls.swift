@@ -324,6 +324,7 @@ struct InspectorMetadataInput: View {
     @Binding var text: String
     let isFocused: Bool
     var isMixed = false
+    var keywordHelp = "Separate keywords with commas. Put a keyword in double quotes to include a comma."
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
@@ -332,7 +333,7 @@ struct InspectorMetadataInput: View {
             InspectorLongText(field.title, text: $text, placeholder: isMixed ? "Multiple values" : nil, isFocused: isFocused)
                 .accessibilityValue(isMixed ? "Multiple values" : text)
         case .keywords:
-            input.help("Separate keywords with commas. Put a keyword in double quotes to include a comma.")
+            input.help(keywordHelp)
         default:
             input
         }
@@ -356,13 +357,15 @@ struct InspectorMetadataInput: View {
 
 struct InspectorIPTCInput: View {
     let field: IPTCField
-    let focus: FocusState<IPTCEditTarget?>.Binding
+    var focus: FocusState<IPTCEditTarget?>.Binding?
     var captureID: String?
+    var dateSource: IPTCTemplateAction?
     let value: (IPTCField) -> IPTCValue?
     let edit: (IPTCField, IPTCValue) -> Void
 
     var body: some View {
-        IPTCFieldsEditor(value: value, edit: edit, focus: focus, captureID: captureID, visibleField: field,
+        IPTCFieldsEditor(value: value, edit: edit, templateOperation: dateSource,
+                         focus: focus, captureID: captureID, visibleField: field,
                          showsFieldTitle: false, reservesInputSpace: true, labelFont: SidebarTypography.item)
             .disclosureGroupStyle(InspectorDisclosureStyle(labelInset: 0, skipsHeaderFocus: true))
     }

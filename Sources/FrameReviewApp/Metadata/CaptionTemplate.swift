@@ -206,6 +206,30 @@ struct CaptionTemplate: Codable, Equatable {
 
     var hasStoredValues: Bool { !requestedGPSFields.isEmpty || MetadataTemplateField.allCases.contains(where: canApply) }
 
+    /// Creator Details supplies values only. Job checkboxes and explicit clears
+    /// belong to Ingest and Batch Template, including in older saved workspaces.
+    var creatorDefaultValues: Self {
+        var values = self
+        values.storedFieldApplication = nil
+        values.ingestPreservedFields = nil
+        values.ingestDisabledGPSFields = nil
+        values.ingestRequestedGPSFields = nil
+        if supplementalCategorySlotMode {
+            values.storedSupplementalCategorySlots = storedSupplementalCategorySlots?.compactMapValues { slot in
+                guard case .set(let text) = slot.change, Self.hasIPTCText(text) else { return nil }
+                return SupplementalCategorySlotDraft(change: .set(text))
+            }
+        }
+        for field in MetadataTemplateField.allCases {
+            if values.isExplicitClear(field) || !values.hasApplicableContent(field) {
+                if values.hasConfiguredOperation(field) { values.removeIngestField(field) }
+            } else {
+                values.setApplied(true, for: field)
+            }
+        }
+        return values
+    }
+
     var requestedGPSFields: Set<IPTCField> {
         Set((ingestRequestedGPSFields ?? []).filter { locationState(for: $0).requestsGPS })
     }

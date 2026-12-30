@@ -35,34 +35,35 @@ final class BatchTemplateWindowUITests: XCTestCase {
     func testFreelanceClientIsReadyInBatchTemplateAndIngest() async throws {
         let fixture = try ReviewUIFixture()
         defer { fixture.stop() }
-        try await fixture.start(openPreview: false)
+        try await fixture.start(openPreview: false, selectFirstPhoto: false)
         let app = fixture.app
         let batch = app.windows["review"]
         let ingest = app.windows["ingest"]
         let caption = "{city:UC}, {state:UC} - {iptcmonthname:UC} {day0}: ShortDescription on {iptcmonthname} {day0}, {iptcyear4} in {city}, {state}. LongDescriptionForAllPhotos. ( {credit} )"
-        func verify(_ window: XCUIElement) async throws {
+        func verify(_ window: XCUIElement, applyPrefix: String) async throws {
             try await fixture.wait { window.textFields["Caption"].exists }
             XCTAssertEqual(window.textFields["Caption"].value as? String, caption)
-            XCTAssertFalse(window.checkBoxes["Apply Credit"].exists)
-            XCTAssertFalse(window.checkBoxes["Apply Sublocation"].exists)
+            XCTAssertFalse(window.checkBoxes[applyPrefix + "Credit"].exists)
+            XCTAssertFalse(window.checkBoxes[applyPrefix + "Sublocation"].exists)
             try await fixture.wait { window.disclosureTriangles["extended-metadata"].exists }
             expandExtended(in: window)
             try await fixture.wait { window.textFields["Source"].exists && window.textFields["Credit"].exists }
+            XCTAssertTrue(window.checkBoxes[applyPrefix + "Credit"].exists)
             XCTAssertEqual(window.textFields["Source"].value as? String, "{credit}")
             for field in ["Headline", "Caption", "Keywords", "City", "State/Province", "Country", "Source", "Date Created"] {
-                XCTAssertEqual(String(describing: window.checkBoxes["Apply \(field)"].value ?? ""), "1", field)
+                XCTAssertEqual(String(describing: window.checkBoxes[applyPrefix + field].value ?? ""), "1", field)
             }
             XCTAssertFalse(window.disclosureTriangles["Creator Details"].exists)
             XCTAssertFalse(window.buttons["Edit Creator Details…"].exists)
         }
 
         openTemplate(in: app)
-        try await verify(batch)
+        try await verify(batch, applyPrefix: "include-metadata-Apply ")
         XCTAssertEqual(batch.menuButtons["Template"].value as? String, "Freelance Client")
         capture(batch, "Freelance Client in Batch Template")
         XCTAssertFalse(app.windows["batch-template"].exists)
         app.typeKey("g", modifierFlags: .command)
-        try await verify(ingest)
+        try await verify(ingest, applyPrefix: "Apply ")
         capture(ingest, "Freelance Client in Ingest")
         let credit = ingest.textFields["Credit"]
         try await fixture.wait { credit.exists && ingest.textFields["Caption Writer"].exists }

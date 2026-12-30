@@ -4,6 +4,36 @@ import Testing
 @testable import FrameReviewApp
 
 struct CaptionTemplateFieldStateTests {
+    @Test func legacyCreatorCheckboxesHaveNoEffectOnDefaultsOrOtherTemplates() throws {
+        var legacy = CaptionTemplate(credit: "Studio", iptc: [.captionWriter: .set(.text("JS"))])
+        legacy.setTemplateFieldChecked(false, for: .common(.credit))
+        legacy.setTemplateFieldChecked(false, for: .iptc(.captionWriter))
+        legacy.setTemplateFieldChecked(true, for: .common(.copyright))
+        legacy.setTemplateFieldChecked(true, for: .iptc(.source))
+        var saved = SavedWorkspace()
+        saved.creatorDefaults = legacy
+        saved.template = legacy
+        let reopened = try JSONDecoder().decode(SavedWorkspace.self, from: JSONEncoder().encode(saved))
+        let defaults = try #require(reopened.creatorDefaults)
+        #expect(defaults.xmpPatch == XMPPatch(credit: .set("Studio"), iptc: [.captionWriter: .set(.text("JS"))]))
+        #expect(reopened.template == legacy)
+        #expect(reopened.template.populated(with: defaults).interchangePatch == legacy.interchangePatch)
+    }
+
+    @Test func customCreatorFieldsIgnoreEmptyValuesAndKeepPopulatedSlots() {
+        var details = CaptionTemplate(rating: 0, xmpLabel: .set(" "), iptc: [
+            .licensors: .set(.records([IPTCRecord()])), .personsShown: .set(.list(["", " "]))
+        ])
+        details.editSupplementalCategorySlot(.first, value: "Agency")
+        details.setSupplementalCategorySlotChecked(false, for: .first)
+        details.setSupplementalCategorySlotChecked(true, for: .second)
+        let defaults = details.creatorDefaultValues
+        #expect(defaults.xmpPatch == XMPPatch(rating: .set(0), supplementalCategoryEdits: [.first: .set("Agency")]))
+        details.editSupplementalCategorySlot(.first, value: "")
+        details.editTemplateRating(nil)
+        #expect(!details.creatorDefaultValues.hasStoredValues)
+    }
+
     @Test(arguments: [IPTCField.city, .stateOrProvince, .country])
     func checkingAnEmptyLocationRequestsGPSAndNeverClears(_ location: IPTCField) {
         var template = CaptionTemplate()

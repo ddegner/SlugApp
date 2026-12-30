@@ -633,6 +633,45 @@ struct IngestWorkflowTests {
         #expect(blank.checked.isEmpty)
     }
 
+    @Test func creatorDetailsUseOnlyPopulatedDefaultsAfterSavingAndReopening() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let workspace = testWorkspace(supportDirectory: fixture.root)
+        let fields = IngestMetadataPresets.defaultsFields
+        var details = CaptionTemplate(credit: "Old credit", iptc: [
+            .captionWriter: .set(.text("Writer")), .contactEmail: .set(.text("old@example.test"))
+        ])
+        workspace.saveIngestCreatorDefaults(details, fields: fields)
+        details.editText("Studio", for: .creator)
+        details.editText("", for: .credit)
+        details.editExtendedValue(.text("  \n"), for: .captionWriter)
+        details.editExtendedValue(.text(""), for: .contactEmail)
+        details.editExtendedValue(.text("Line one\nLine two"), for: .contactAddress)
+        workspace.saveIngestCreatorDefaults(details, fields: fields)
+        let expected = XMPPatch(creator: .set("Studio"), iptc: [.contactAddress: .set(.text("Line one\nLine two"))])
+        #expect(workspace.ingestCreatorDefaults.xmpPatch == expected)
+        if let flush = workspace.flushPendingSaves() { #expect(await flush.value) }
+
+        let reopened = testWorkspace(supportDirectory: fixture.root)
+        let defaults = reopened.ingestCreatorDefaults
+        let rules = IngestMetadataRules(assignment: .init(), defaults: defaults, locations: .init())
+        #expect(rules.patch == expected)
+        #expect(CreatorSuggestion(.metadata(.credit), state: .empty, defaults: defaults) == nil)
+        #expect(CreatorSuggestion(.metadata(.creator), state: .empty, defaults: defaults)?.title == "Studio")
+
+        let store = XMPStore()
+        let sidecar = fixture.root.appending(path: "Creator.xmp")
+        let original = try await store.apply(XMPPatch(credit: .set("Incoming"), iptc: [
+            .captionWriter: .set(.text("Original writer")), .contactEmail: .set(.text("photo@example.test"))
+        ]), to: sidecar, expected: .missing)
+        let patch = try #require(rules.patch)
+        let saved = try await store.apply(patch, to: sidecar, expected: original.version)
+        #expect(saved.metadata.creator == "Studio")
+        #expect(saved.metadata.credit == "Incoming")
+        #expect(saved.metadata.iptc[.captionWriter] == .text("Original writer"))
+        #expect(saved.metadata.iptc[.contactEmail] == .text("photo@example.test"))
+    }
+
     @Test func creatorDetailsAreLocalToOneOperationAndTemplateValuesWin() throws {
         let workspace = testWorkspace()
         let saved = CaptionTemplate(creator: "Photographer", credit: "Studio", copyright: "Studio copyright",

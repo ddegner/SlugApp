@@ -113,11 +113,13 @@ struct CreatorSuggestion: Equatable {
 }
 
 struct CreatorDefaultsSettings: View {
-    @Bindable var workspace: Workspace
-    @State private var template = CaptionTemplate()
+    let workspace: Workspace
+    @State private var details = CaptionTemplate()
     @State private var editingFields = false
 
     var body: some View {
+        let defaults = details.creatorDefaultValues
+        let error = defaults.validationError
         VStack(spacing: 0) {
             HStack(spacing: 4) {
                 Text("Default Fields")
@@ -134,11 +136,12 @@ struct CreatorDefaultsSettings: View {
             .padding(.bottom, 4)
             // A grouped Form adds a second accessibility label to each editor in the grid.
             ScrollView {
-                MetadataFieldsGrid(workspace.metadataLayout(for: .creator).assignment) { field in
-                    MetadataTemplateFieldRow(template: $template, field: field)
-                        .commandOption(.creator(field.title))
+                InspectorFieldLayout {
+                    ForEach(workspace.metadataLayout(for: .creator).assignment) { field in
+                        CreatorDefaultField(field: field, details: $details)
+                            .commandOption(.creator(field.title))
+                    }
                 }
-                .environment(\.isSidebarTemplate, true)
                 .font(SidebarTypography.item)
                 .padding(10)
                 .background(.quaternary.opacity(0.35), in: .rect(cornerRadius: 12))
@@ -146,31 +149,100 @@ struct CreatorDefaultsSettings: View {
             }
             SettingsFooter {
                 Spacer()
-                if let error = template.validationError {
+                if let error {
                     Text(error.localizedDescription).font(.callout).foregroundStyle(.red)
                 }
                 Button("Save Details", action: save)
                     .buttonStyle(.borderedProminent)
-                    .disabled(template.validationError != nil || template == workspace.ingestCreatorDefaults)
+                    .disabled(error != nil || defaults.xmpPatch == workspace.ingestCreatorDefaults.xmpPatch)
             }
         }
         .sheet(isPresented: $editingFields) {
             MetadataFieldsLayoutSheet(workspace: workspace, location: .creator)
         }
-        .onAppear { template = workspace.ingestCreatorDefaults }
+        .onAppear { details = workspace.ingestCreatorDefaults }
     }
 
     private func save() {
-        workspace.saveIngestCreatorDefaults(template, fields: workspace.metadataLayout(for: .creator).assignment)
+        workspace.saveIngestCreatorDefaults(details, fields: workspace.metadataLayout(for: .creator).assignment)
+    }
+}
+
+private struct CreatorDefaultField: View {
+    let field: MetadataTemplateField
+    @Binding var details: CaptionTemplate
+    @FocusState private var focused: Bool
+    @State private var keywordInput: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: InspectorSpacing.field) {
+            HStack {
+                Text(field.title)
+                if field == .common(.keywords) || field == .iptc(.hierarchicalKeywords) {
+                    Spacer(minLength: 4)
+                    IngestMetadataPicker(title: "\(field.title) Action", selection: Binding(
+                        get: { details.templateKeywordAppends(field) },
+                        set: { details.setTemplateKeywordAppend($0, for: field) }
+                    ), choices: [(true, "Append"), (false, "Replace")])
+                    .controlSize(.small)
+                } else if field == .iptc(.supplementalCategories) {
+                    Spacer(minLength: 4)
+                    IngestMetadataPicker(title: "Supplemental Categories Format", selection: Binding(
+                        get: { details.supplementalCategorySlotMode },
+                        set: { details.setSupplementalCategorySlotMode($0) }
+                    ), choices: [(false, "Whole List"), (true, "Numbered Slots")])
+                    .controlSize(.small)
+                }
+            }
+            input
+        }
+        .labelsHidden()
+    }
+
+    @ViewBuilder private var input: some View {
+        switch field {
+        case .common, .xmpLabel:
+            if case .metadata(let key) = field.inspectorField {
+                InspectorMetadataInput(field: key, text: text, isFocused: focused,
+                                       keywordHelp: "Separate keywords with commas.")
+                    .focused($focused)
+            }
+        case .iptc(.supplementalCategories) where details.supplementalCategorySlotMode:
+            SupplementalCategoryInputs(template: $details, showsChecks: false)
+        case .iptc(let key):
+            if key == .dateCreated { MetadataDateSourcePicker(template: $details) }
+            InspectorIPTCInput(field: key, dateSource: key == .dateCreated ? details.iptcAction(for: key) : nil,
+                               value: { details.iptcValue(for: $0) },
+                               edit: { details.editExtendedValue($1, for: $0) })
+        case .rating:
+            MetadataRatingPicker(selection: $details.rating)
+        }
+    }
+
+    private var text: Binding<String> {
+        Binding(get: {
+            if field == .common(.keywords) { return keywordInput ?? details.keywords.joined(separator: ", ") }
+            if case .common(let common) = field { return details[keyPath: common.text] }
+            if case .set(let label) = details.xmpLabel { return label }
+            return ""
+        }, set: { value in
+            if case .common(let common) = field {
+                if common == .keywords { keywordInput = value }
+                details.editText(common == .caption ? normalizeCaptionLineEndings(value) : value, for: common)
+            } else {
+                details.editXMPLabel(value)
+            }
+        })
     }
 }
 
 extension Workspace {
     func saveIngestCreatorDefaults(_ template: CaptionTemplate, fields: [MetadataTemplateField]) {
+        let defaults = template.creatorDefaultValues
         if let draft = ingestDraft, canEditTransferDraft(draft) {
-            editIngestDraft(draft) { saved.creatorDefaults = template }
+            editIngestDraft(draft) { saved.creatorDefaults = defaults }
         } else {
-            saved.creatorDefaults = template
+            saved.creatorDefaults = defaults
         }
         saved.creatorDefaultsOrder = fields
         saveWorkspace()

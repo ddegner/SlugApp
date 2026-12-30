@@ -63,7 +63,7 @@ struct MetadataRuleRow: View {
     var body: some View {
         MetadataAssignmentField(field: field, template: template, sample: sample) {
             MetadataTemplateFieldRow(template: $template, field: field, checkboxTint: .init(nsColor: .systemGray),
-                                     showsKeywordAppend: false, derived: derived)
+                                     derived: derived)
                 .id(revision)
             if inherited {
                 Text("Creator Details").font(.caption).foregroundStyle(.secondary)
@@ -210,8 +210,6 @@ struct MetadataTemplateFieldRow: View {
     /// Grey text for an empty field, such as the value that applies when it stays empty.
     var placeholder: String? = nil
     var checkboxTint: Color? = nil
-    var showsKeywordAppend = true
-    var showsCaptureTimeHelp = true
     var derived = false
     @State private var textInput: String?
 
@@ -241,19 +239,7 @@ struct MetadataTemplateFieldRow: View {
         HStack {
             Text(field.title)
             if derived { Text("From location rules").font(.caption).foregroundStyle(.secondary) }
-            if showsKeywordAppend && (field == .common(.keywords) || field == .iptc(.hierarchicalKeywords)) {
-                Spacer(minLength: 4)
-                Toggle("Append", isOn: Binding(
-                    get: { template.templateKeywordAppends(field) },
-                    set: { template.setTemplateKeywordAppend($0, for: field) }
-                ))
-                .toggleStyle(.checkbox)
-                .tint(checkboxTint)
-                .controlSize(.small)
-                .focusable(true)
-                .accessibilityLabel("Append \(field.title)")
-                .help("Add to existing \(field.title.lowercased())")
-            } else if field == .iptc(.supplementalCategories) {
+            if field == .iptc(.supplementalCategories) {
                 Spacer(minLength: 4)
                 Toggle("Numbered Slots", isOn: Binding(
                     get: { template.supplementalCategorySlotMode },
@@ -311,44 +297,55 @@ struct MetadataTemplateFieldRow: View {
                 return []
             }, set: { template.editTemplateIPTC(.list($0), for: .hierarchicalKeywords) }), showsEmptyEntry: true)
         case .iptc(.supplementalCategories) where editsSupplementalSlots:
-            supplementalSlots
+            SupplementalCategoryInputs(template: $template, showsChecks: true, checkboxTint: checkboxTint)
         case .iptc(let iptc):
-            let operation = template.iptcAction(for: iptc)
-            if iptc == .dateCreated { dateSourcePicker }
-            if operation != .captureTime || showsCaptureTimeHelp {
-                IPTCFieldsEditor(value: { template.iptcValue(for: $0) },
-                                 edit: { template.editTemplateIPTC($1, for: $0) },
-                                 templateOperation: operation,
-                                 visibleField: iptc, showsFieldTitle: false, placeholder: placeholder)
-            }
+            if iptc == .dateCreated { MetadataDateSourcePicker(template: $template) }
+            IPTCFieldsEditor(value: { template.iptcValue(for: $0) },
+                             edit: { template.editTemplateIPTC($1, for: $0) },
+                             templateOperation: template.iptcAction(for: iptc),
+                             visibleField: iptc, showsFieldTitle: false, placeholder: placeholder)
         case .rating:
-            let choices: [(Int?, String)] = [(nil, "Choose Rating"), (0, "Unrated")]
-                + (1...5).map { (rating: Int) in
-                    (rating, "\(rating) \(rating == 1 ? "star" : "stars")")
-                }
-            IngestMetadataPicker(title: "Rating",
-                                 selection: Binding(get: { template.rating }, set: { template.editTemplateRating($0) }),
-                                 choices: choices)
-            .labelsHidden()
+            MetadataRatingPicker(selection: Binding(get: { template.rating }, set: { template.editTemplateRating($0) }))
         case .xmpLabel:
             TextField(field.title, text: textBinding, prompt: Text(""))
                 .metadataTemplateTextFieldStyle()
         }
     }
+}
 
-    private var supplementalSlots: some View {
+struct MetadataRatingPicker: View {
+    @Binding var selection: Int?
+
+    var body: some View {
+        let choices: [(Int?, String)] = [(nil, "Choose Rating"), (0, "Unrated")]
+            + (1...5).map { (rating: Int) in
+                (rating, "\(rating) \(rating == 1 ? "star" : "stars")")
+            }
+        IngestMetadataPicker(title: "Rating", selection: $selection, choices: choices)
+            .labelsHidden()
+    }
+}
+
+struct SupplementalCategoryInputs: View {
+    @Binding var template: CaptionTemplate
+    let showsChecks: Bool
+    var checkboxTint: Color?
+
+    var body: some View {
         VStack(spacing: 4) {
             ForEach(SupplementalCategorySlot.allCases, id: \.self) { slot in
                 HStack(spacing: 6) {
-                    Toggle("Apply Supplemental Category \(slot.rawValue)", isOn: Binding(
-                        get: { template.isSupplementalCategorySlotChecked(slot) },
-                        set: { template.setSupplementalCategorySlotChecked($0, for: slot) }
-                    ))
-                    .labelsHidden()
-                    .toggleStyle(.checkbox)
-                    .tint(checkboxTint)
-                    .focusable(true)
-                    .help("Check this position to apply it. A checked blank clears the position.")
+                    if showsChecks {
+                        Toggle("Apply Supplemental Category \(slot.rawValue)", isOn: Binding(
+                            get: { template.isSupplementalCategorySlotChecked(slot) },
+                            set: { template.setSupplementalCategorySlotChecked($0, for: slot) }
+                        ))
+                        .labelsHidden()
+                        .toggleStyle(.checkbox)
+                        .tint(checkboxTint)
+                        .focusable(true)
+                        .help("Check this position to apply it. A checked blank clears the position.")
+                    }
                     Text(slot.rawValue.formatted())
                         .font(.caption.monospacedDigit())
                         .foregroundStyle(.secondary)
@@ -366,8 +363,12 @@ struct MetadataTemplateFieldRow: View {
         }
         .controlSize(.small)
     }
+}
 
-    private var dateSourcePicker: some View {
+struct MetadataDateSourcePicker: View {
+    @Binding var template: CaptionTemplate
+
+    var body: some View {
         let selection = Binding<IPTCTemplateAction>(get: {
             switch template.iptcAction(for: .dateCreated) {
             case .fixedDay: .fixedDay
@@ -384,7 +385,7 @@ struct MetadataTemplateFieldRow: View {
         let choices: [(IPTCTemplateAction, String)] = [
             (.set, "Date and Time"), (.fixedDay, "Fixed Date"), (.today, "Today"), (.captureTime, "Capture Time")
         ]
-        return IngestMetadataPicker(title: "Date Source", selection: selection, choices: choices, position: [0])
+        IngestMetadataPicker(title: "Date Source", selection: selection, choices: choices, position: [0])
     }
 }
 

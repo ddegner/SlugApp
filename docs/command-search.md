@@ -8,7 +8,7 @@ Start typing as soon as the palette opens. The gray text in the search field wel
 
 Command tips use the name shown in the results and your current shortcut. With the default keys, one reads “Two landscapes? Compare Vertically (V)”. If you clear the shortcut, the tip keeps the name. Gesture tips cover actions such as pinching to zoom, dragging field names to reorder them and double-clicking the toolbar title to rename a file or folder.
 
-At launch, **Enter Creator Details** opens **Settings → Creator Details**. Ingest and Batch Template start with those values. Loading a template can replace those values. Expand **Creator Details** to edit the current form. Checked fields apply as displayed and are included when you save a template. The setup command appears first until you save a value. After that, **Open Folder** and **Ingest** lead the list. You can still search for **Creator Details** at any time.
+At launch, **Enter Creator Details** opens **Settings → Creator Details**. Fill in the defaults you want and choose **Save Details**. Slug: ignores blank fields. In Ingest and Batch Template, you can edit or uncheck a default for one job under **Extended Metadata**. Loading a template can replace those values. The setup command appears first until you save a value. After that, **Open Folder** and **Ingest** lead the list. You can still search for **Creator Details** at any time.
 
 Type *print shortcuts* or choose **Help → Print keyboard shortcuts** to open a new US Letter card in macOS Preview. Press **⌘P** in Preview to print. Slug: suggests the card the first two times Find Commands opens, including at launch. The suggestion stops as soon as you open the PDF.
 
