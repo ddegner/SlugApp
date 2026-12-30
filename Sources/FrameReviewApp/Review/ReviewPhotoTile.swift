@@ -218,8 +218,7 @@ final class PhotoTile: NSCollectionViewItem {
         imageLease = lease
         var sourceChanged = false
         if self.request != request {
-            sourceChanged = self.request?.url != request.url || self.request?.revision != request.revision ||
-                self.request?.isRAW != request.isRAW
+            sourceChanged = self.request?.hasSameSource(as: request) != true
             cancelVisible()
             self.request = request
             imageState = .needsLoad
@@ -237,7 +236,14 @@ final class PhotoTile: NSCollectionViewItem {
         } else if pixelsView.image == nil, let retainedThumbnail {
             pixelsView.image = retainedThumbnail
         }
-        guard load == nil else { return }
+        if load != nil {
+            if focused, pixelsView.image == nil, let interim = workspace.media.peekFocusedThumbnail(for: request) {
+                pixelsView.image = interim.image
+                updateThumbnailPresentation()
+                imageReady?()
+            }
+            return
+        }
         updateThumbnailPresentation()
         #if FRAME_REVIEW_PROFILE_PREVIEW
         profileLoads += 1
@@ -261,7 +267,8 @@ final class PhotoTile: NSCollectionViewItem {
                     }
                 }
                 let result = try await workspace.media.displayImage(
-                    for: request, priority: priority, useLocalGridParallelism: useLocalGridParallelism, includeFit: focused
+                    for: request, priority: priority, useLocalGridParallelism: useLocalGridParallelism,
+                    canBorrowFit: { [weak self] in self?.lastPresentation?.focused == true }
                 ) { [weak self] interim in
                     guard let self, self.request == request, imageLease === lease, captureID == capture.id,
                           load != nil, pixelsView.image == nil else { return }

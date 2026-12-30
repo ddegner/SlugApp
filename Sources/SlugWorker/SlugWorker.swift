@@ -280,7 +280,7 @@ public final class SlugWorker {
                 } catch { return RemoteFields(problem: "\(photo.relativeName) — \(error)") }
             })
         case .previews(let ids, let size, let preferPrimary, let revisions):
-            guard [384, 512, 1280, 2048].contains(size), ids.count <= (size > 512 ? 1 : 16) else {
+            guard let rendition = ServerPreviewSize(rawValue: size), ids.count <= (rendition.isThumbnail ? 16 : 1) else {
                 throw RemoteError("Unsupported preview request.")
             }
             let photos = ids.compactMap { visit.issued[$0] }.filter { row in
@@ -301,10 +301,10 @@ public final class SlugWorker {
                 var images = photo.files.filter(\.kind.isImage)
                 if preferPrimary != true { images.sort { $0.kind == .raster && $1.kind == .raw } }
                 if let first = images.first, first.bytes <= 32 << 20, MediaFileKind.isJPEGExtension(first.suffix) {
-                    if let jpeg = reader.preview([first], size: size) { return jpeg }
+                    if let jpeg = reader.preview([first], size: rendition) { return jpeg }
                     images.removeFirst()
                 }
-                return heavy.withLock { _ in reader.preview(images, size: size) }
+                return heavy.withLock { _ in reader.preview(images, size: rendition) }
             })
         case .copyParent(let path, let retaining):
             guard journal.writable else { throw RemoteError("This session is read-only.") }

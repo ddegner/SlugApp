@@ -1089,7 +1089,8 @@ private struct PreviewPane: View {
                             detail: request,
                             preview: ReviewImageRequest(
                                 url: alternate.url, revision: alternate.revision, isRAW: true,
-                                representation: .thumbnail, maximumPixelSize: PreviewRequestPlan.quickPixels
+                                representation: .thumbnail, maximumPixelSize: PreviewRequestPlan.quickPixels,
+                                remoteCompanion: alternate.remoteCompanion
                             ))
                     } else if display == nil {
                         DetailFallback(detail: request, preview: alternate)

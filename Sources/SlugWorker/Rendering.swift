@@ -75,12 +75,14 @@ extension DirectoryReading {
         return (packet, legacy, byline)
     }
 
-    func preview(_ candidates: [RemoteFile], size: Int) -> Data? {
+    func preview(_ candidates: [RemoteFile], size rendition: ServerPreviewSize) -> Data? {
+        let size = rendition.rawValue
+        let quality = rendition.isThumbnail ? 78 : 88
         for file in candidates {
             guard let input = try? contents(file, limit: SlugWire.maximumPreviewSourceBytes) else { continue }
             #if os(macOS)
             // A camera's 160px EXIF thumbnail is insufficient for a raster Fit preview.
-            let sourceOption = file.kind == .raster && size > 512
+            let sourceOption = file.kind == .raster && !rendition.isThumbnail
                 ? kCGImageSourceCreateThumbnailFromImageAlways : kCGImageSourceCreateThumbnailFromImageIfAbsent
             let options = [sourceOption: true,
                            kCGImageSourceCreateThumbnailWithTransform: true,
@@ -97,7 +99,7 @@ extension DirectoryReading {
                   let destination = CGImageDestinationCreateWithData(output, UTType.jpeg.identifier as CFString, 1, nil)
             else { continue }
             CGImageDestinationAddImage(destination, image,
-                [kCGImageDestinationLossyCompressionQuality: size <= 512 ? 0.78 : 0.88] as CFDictionary)
+                [kCGImageDestinationLossyCompressionQuality: Double(quality) / 100] as CFDictionary)
             if CGImageDestinationFinalize(destination) { return output as Data }
             #else
             func render(_ range: Range<Int>, orientation: Int = 0) -> Data? {
@@ -105,7 +107,7 @@ extension DirectoryReading {
                 var count = 0
                 let status = input.withUnsafeBytes { bytes in
                     slug_preview(bytes.baseAddress?.advanced(by: range.lowerBound), range.count,
-                                 file.kind == .raw ? 1 : 0, Int32(orientation), Int32(size), &output, &count)
+                                 file.kind == .raw ? 1 : 0, Int32(orientation), Int32(size), Int32(quality), &output, &count)
                 }
                 defer { if let output { slug_free(output) } }
                 guard status == 0, let output, (1...8 << 20).contains(count) else { return nil }

@@ -86,8 +86,10 @@ extension ServerSessionTests {
             let frame = NSRect(x: 0, y: 0, width: 1080, height: 720)
             // Fix the scale so the two modes exercise both wire sizes even on a headless Mac.
             let fitSize = mode == .compare ? 1280 : 2048
+            let images = FilmstripImages()
             let host = NSHostingView(rootView: PreviewWindowView(workspace: workspace)
-                .environment(\.displayScale, mode == .compare ? 1 : 2))
+                .environment(\.displayScale, mode == .compare ? 1 : 2)
+                .environment(\.filmstripImages, images))
             host.frame = frame
             let window = PreviewReplayWindow(contentRect: frame, styleMask: [.titled], backing: .buffered, defer: true)
             defer { window.orderOut(nil); window.contentView = nil }
@@ -107,6 +109,7 @@ extension ServerSessionTests {
                 guard let image = media.peekCachedImage(for: fit) else { return false }
                 return viewer.image === image.image
             }
+            try await waitForImage { images.current[photo.id]?.height == 384 }
             let preview = try #require(viewer.image)
             #expect(preview.height == fitSize && preview.width < preview.height)
             #expect(await session.downloads.isEmpty)
@@ -130,6 +133,7 @@ extension ServerSessionTests {
             #expect(names == (mode == .compare ? ["A0.jpg", "A1.jpg"] : ["A0.jpg"]))
             workspace.reviewCommandAction(.fit, surfaceMode: mode).perform()
             try await waitForImage { viewer.image === preview && workspace.previewSession?.magnification == .fit }
+            #expect(images.current[photo.id]?.height == 384)
             #expect(tab.selection == [selected.id] && tab.previewFocused?.id == photo.id)
             #expect(await session.saveCount == 0)
             for folder in await session.downloadFolders { #expect(!FileManager.default.fileExists(atPath: folder.path)) }

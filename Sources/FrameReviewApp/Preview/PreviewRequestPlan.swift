@@ -10,7 +10,8 @@ func reviewRequest(
     let file = reviewSource(capture, pairedJPEG: pairedJPEG && representation != .detail)
     return ReviewImageRequest(
         url: file.url, revision: file.revision, isRAW: file.kind == .raw,
-        representation: representation, maximumPixelSize: pixels
+        representation: representation, maximumPixelSize: pixels,
+        remoteCompanion: file.url.isFileURL ? nil : .init(of: file.url, in: capture.imageIdentity)
     )
 }
 
@@ -19,13 +20,13 @@ func reviewSource(_ capture: PhotoCapture, pairedJPEG: Bool) -> PhotoFile {
 }
 
 struct PreviewRenditionDemand: Equatable {
-    var fitPixels = 2048
+    var fitPixels = ReviewImageRequest.maximumCameraPreviewPixels
     var prefersPairedJPEG = true
     var wantsOriginal = false
 }
 
 struct PreviewRequestPlan: Equatable {
-    static let quickPixels = 384
+    static let quickPixels = ServerPreviewSize.smallThumbnail.rawValue
     static let originalDetailPixels = 8192
     let primary: ReviewImageRequest
     let quick: ReviewImageRequest
@@ -53,7 +54,9 @@ struct PreviewRequestPlan: Equatable {
     static func canReuse(
         _ current: ReviewImageRequest, for planned: ReviewImageRequest, fitPixels: Int? = nil
     ) -> Bool {
-        guard current.url == planned.url, current.revision == planned.revision else { return false }
+        // A native decode can cover a smaller zoom of this primary, never the reverse.
+        if planned.requestsRemoteOriginal { return current == planned }
+        guard current.hasSameSource(as: planned) else { return false }
         if current.representation == planned.representation {
             return current.maximumPixelSize >= planned.maximumPixelSize
         }
@@ -65,13 +68,14 @@ struct PreviewRequestPlan: Equatable {
     /// already on screen can still show this exact file without a warning.
     static func coversFailedFit(_ current: ReviewImageRequest, for failed: ReviewImageRequest, nativePixels: Bool) -> Bool {
         nativePixels && current.requestsRemoteOriginal && failed.representation.isFit &&
-            current.url == failed.url && current.revision == failed.revision
+            current.hasSameSource(as: failed)
     }
 
     static func browsingFit(for fit: ReviewImageRequest) -> ReviewImageRequest {
         guard fit.maximumPixelSize > ReviewImageRequest.browsingFallbackPixels else { return fit }
         return ReviewImageRequest(url: fit.url, revision: fit.revision, isRAW: fit.isRAW, representation: .browsingFit,
-                                  maximumPixelSize: ReviewImageRequest.maximumCameraPreviewPixels)
+                                  maximumPixelSize: ReviewImageRequest.maximumCameraPreviewPixels,
+                                  remoteCompanion: fit.remoteCompanion)
     }
 }
 
@@ -86,15 +90,6 @@ struct PreviewLoadedFrame {
     }
 
     func belongs(to image: PhotoCapture.ImageIdentity) -> Bool {
-        guard image.id == captureID else { return false }
-        if (image.primary.kind == .raw) == request.isRAW,
-           image.primary.url == request.url, image.primary.revision == request.revision {
-            return true
-        }
-        if let raster = image.raster, (raster.kind == .raw) == request.isRAW,
-           raster.url == request.url, raster.revision == request.revision {
-            return true
-        }
-        return false
+        image.id == captureID && request.matches(image)
     }
 }

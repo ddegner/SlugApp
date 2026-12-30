@@ -159,26 +159,6 @@ private extension RemoteCommand {
     }
 }
 
-extension MediaPipeline {
-    /// A larger preview may have arrived while this batch was waiting.
-    /// Resolve each photo independently and preserve the order of the misses.
-    func cachedServerPreviews(_ photos: [RemotePhoto], namespace: String, size: Int, preferPrimary: Bool) throws
-        -> (images: [String: ReviewImage], missing: [RemotePhoto]) {
-        var results = [String: ReviewImage](), missing = [RemotePhoto]()
-        var revisions = [String: String]()
-        for row in photos {
-            try Task.checkCancellation()
-            if let previous = revisions.updateValue(row.revision, forKey: row.id) {
-                guard previous == row.revision else { throw RemoteError("Conflicting preview revisions.") }
-                continue
-            }
-            if let image = serverImage(row, namespace: namespace, size: size, preferPrimary: preferPrimary) { results[row.id] = image }
-            else { missing.append(row) }
-        }
-        return (results, missing)
-    }
-}
-
 public actor SlugClient {
     private let media: MediaPipeline
     private let channel: ServerChannel
@@ -292,7 +272,7 @@ public actor SlugClient {
     /// A local hit can finish a waiting view without taking a turn on the SSH stream.
     public func cachedThumbnail(_ photo: RemotePhoto, size: Int, preferPrimary: Bool) async -> ReviewImage? {
         let token = generation, current = session, key = listingKey
-        guard size == 384 || size == 512, !key.isEmpty, !Task.isCancelled else { return nil }
+        guard ServerPreviewSize(rawValue: size)?.isThumbnail == true, !key.isEmpty, !Task.isCancelled else { return nil }
         let image = await media.serverImage(photo, namespace: key, size: size, preferPrimary: preferPrimary)
         guard let image, await channel.session == current, generation == token, session == current,
               key == listingKey, !Task.isCancelled else { return nil }

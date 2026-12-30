@@ -69,6 +69,21 @@ final class SlugWorkerTests: XCTestCase {
         }
     }
 
+    func testPreviewSizesAndBatchLimits() throws {
+        try fixture { _, _, worker in
+            XCTAssertEqual(ServerPreviewSize.allCases.map(\.rawValue), [384, 512, 1280, 2048])
+            for size in [384, 512, 1280, 2048] {
+                let count = size <= 512 ? 16 : 1
+                let ids = (0..<count).map { String($0) }
+                XCTAssertNoThrow(try worker.execute(.previews(ids: ids, size: size)))
+                XCTAssertThrowsError(try worker.execute(.previews(ids: ids + ["extra"], size: size)))
+            }
+            for size in [383, 385, 513, 1279, 1281, 2049] {
+                XCTAssertThrowsError(try worker.execute(.previews(ids: ["one"], size: size)))
+            }
+        }
+    }
+
     func testBatchedReadsKeepStalePreviewsAndBrokenSidecarsIsolated() throws {
         try fixture { folder, _, worker in
             for index in 0..<32 {

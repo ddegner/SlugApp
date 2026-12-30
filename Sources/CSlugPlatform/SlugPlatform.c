@@ -216,12 +216,12 @@ int slug_copy_attributes(int fd, int original) {
 }
 
 #ifdef __APPLE__
-int slug_preview(const void *data, size_t length, int raw, int orientation, int size, void **bytes, size_t *count) {return -1;}
+int slug_preview(const void *data, size_t length, int raw, int orientation, int size, int quality, void **bytes, size_t *count) {return -1;}
 void slug_free(void *buffer) { free(buffer); }
 #else
 // Keep the camera rendering when it has enough detail. Camera thumbnails
 // often omit the orientation recorded in the RAW container.
-static int save_preview(VipsImage *image, int flip, int size, void **bytes, size_t *count) {
+static int save_preview(VipsImage *image, int flip, int quality, void **bytes, size_t *count) {
     VipsImage *rotated = NULL;
     VipsAngle angle = flip == 6 ? VIPS_ANGLE_D90 : flip == 3 ? VIPS_ANGLE_D180 :
                       flip == 5 ? VIPS_ANGLE_D270 : VIPS_ANGLE_D0;
@@ -236,7 +236,7 @@ static int save_preview(VipsImage *image, int flip, int size, void **bytes, size
     void *encoded = NULL;
     size_t length = 0;
     int failed = vips_jpegsave_buffer(rotated ? rotated : image, &encoded, &length,
-                                      "Q", size <= 512 ? 78 : 88, "strip", TRUE, NULL);
+                                      "Q", quality, "strip", TRUE, NULL);
     if (rotated) g_object_unref(rotated);
     if (failed || !length || length > (8 << 20)) {
         g_free(encoded);
@@ -249,7 +249,7 @@ static int save_preview(VipsImage *image, int flip, int size, void **bytes, size
 
 // Only decode in-memory raster formats. Never pass an archive filename to a loader.
 static int raster_preview(const void *data, size_t length, int embedded, int flip,
-                          int size, void **bytes, size_t *count) {
+                          int size, int quality, void **bytes, size_t *count) {
     const char *loader = vips_foreign_find_load_buffer(data, length);
     if (!loader) return -1;
     if (embedded) {
@@ -266,12 +266,12 @@ static int raster_preview(const void *data, size_t length, int embedded, int fli
     int minimum = size < 1024 ? size : 1024;
     int result = -1;
     if (!embedded || thumb->Xsize >= minimum || thumb->Ysize >= minimum)
-        result = save_preview(thumb, flip, size, bytes, count);
+        result = save_preview(thumb, flip, quality, bytes, count);
     g_object_unref(thumb);
     return result;
 }
 
-static int develop_preview(libraw_data_t *camera, int size, void **bytes, size_t *count) {
+static int develop_preview(libraw_data_t *camera, int size, int quality, void **bytes, size_t *count) {
     // Bound both the sensor plane and working image before allocating either.
     // LibRaw's buffer limit by itself does not cover postprocessing.
     const libraw_image_sizes_t *s = &camera->sizes;
@@ -295,7 +295,7 @@ static int develop_preview(libraw_data_t *camera, int size, void **bytes, size_t
                                                       3, VIPS_FORMAT_UCHAR);
         VipsImage *thumb = NULL;
         if (pixels && !vips_thumbnail_image(pixels, &thumb, size, "height", size, "size", VIPS_SIZE_DOWN, NULL)) {
-            result = save_preview(thumb, 0, size, bytes, count);
+            result = save_preview(thumb, 0, quality, bytes, count);
             g_object_unref(thumb);
         }
         if (pixels) g_object_unref(pixels);
@@ -313,16 +313,16 @@ static void initialize_preview(void) {
     preview_ready = 1;
 }
 
-int slug_preview(const void *data, size_t length, int raw, int orientation, int size, void **bytes, size_t *count) {
+int slug_preview(const void *data, size_t length, int raw, int orientation, int size, int quality, void **bytes, size_t *count) {
     if (pthread_once(&preview_once, initialize_preview) || !preview_ready) return -1;
     int result = -1;
     if (orientation) {
         // TIFF 8 is LibRaw flip 5. A nonzero flip keeps the embedded
         // decoder from applying a second rotation based on the JPEG.
         int flip = orientation == 8 ? 5 : orientation;
-        result = raster_preview(data, length, 1, flip, size, bytes, count);
+        result = raster_preview(data, length, 1, flip, size, quality, bytes, count);
     } else if (!raw) {
-        result = raster_preview(data, length, 0, 0, size, bytes, count);
+        result = raster_preview(data, length, 0, 0, size, quality, bytes, count);
     } else {
         libraw_data_t *camera = libraw_init(0);
         if (!camera) return -1;
@@ -330,11 +330,11 @@ int slug_preview(const void *data, size_t length, int raw, int orientation, int 
         if (!libraw_open_buffer(camera, (void *)data, length)) {
             if (!libraw_unpack_thumb(camera) && camera->thumbnail.tformat == LIBRAW_THUMBNAIL_JPEG) {
                 result = raster_preview(camera->thumbnail.thumb, camera->thumbnail.tlength, 1,
-                                        camera->sizes.flip, size, bytes, count);
+                                        camera->sizes.flip, size, quality, bytes, count);
             }
             if (result) {
                 vips_error_clear();
-                result = develop_preview(camera, size, bytes, count);
+                result = develop_preview(camera, size, quality, bytes, count);
             }
         }
         libraw_close(camera);

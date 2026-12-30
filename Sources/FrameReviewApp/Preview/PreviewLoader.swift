@@ -30,6 +30,9 @@ final class PreviewLoader {
 
     private func setTarget(_ next: Target, lease: FolderLease) {
         cancelWork()
+        // An unsupported original can display a worker preview of its pair.
+        if target?.image != next.image, rendered?.request.requestsRemoteOriginal == true,
+           rendered?.image.isNativeResolution == false { rendered = nil }
         target = next
         self.lease = lease
         if rendered?.belongs(to: next.image) != true || rendered?.leaseID != next.lease { rendered = nil }

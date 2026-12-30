@@ -5,6 +5,17 @@ import SwiftUI
 import Testing
 @testable import FrameReviewApp
 
+@MainActor
+final class FilmstripImages: FilmstripImageObserver {
+    private(set) var first = [String: CGImage]()
+    private(set) var current = [String: CGImage]()
+
+    func record(_ id: String, _ image: CGImage?) {
+        if first[id] == nil { first[id] = image }
+        current[id] = image
+    }
+}
+
 extension ServerSessionTests {
     @Test func pickerReusesOneConnectionAndRevalidatesAnAcceptedPath() async throws {
         try await withServerFolders(count: 1) { root, state in
@@ -59,7 +70,9 @@ extension ServerSessionTests {
             tile.show(capture: photo, request: sheet, selected: false, focused: true,
                       workspace: workspace, lease: tab.lease, tab: tab)
             let frame = NSRect(x: 0, y: 0, width: 1080, height: 760)
-            let host = NSHostingView(rootView: PreviewWindowView(workspace: workspace).environment(\.displayScale, 2))
+            let images = FilmstripImages()
+            let host = NSHostingView(rootView: PreviewWindowView(workspace: workspace)
+                .environment(\.displayScale, 2).environment(\.filmstripImages, images))
             let window = PreviewReplayWindow(contentRect: frame, styleMask: [.titled], backing: .buffered, defer: true)
             defer { workspace.windowRouter.register(nil, as: .preview); window.orderOut(nil); window.contentView = nil }
             host.frame = frame
@@ -76,8 +89,10 @@ extension ServerSessionTests {
             let early = try await work.value
             try await eventually {
                 host.layoutSubtreeIfNeeded()
-                return viewer.image === early.image && tile.thumbnailImage != nil
+                return viewer.image === early.image && tile.thumbnailImage != nil && images.first[photo.id] != nil
             }
+            // Local reduction can finish in the same SwiftUI update as the loan.
+            #expect(images.first[photo.id] === early.image || images.first[photo.id]?.height == 384)
             if first != 2048 {
                 #expect(tile.thumbnailImage === early.image)
                 #expect(media.peekCachedImage(for: fit) == nil)
@@ -90,8 +105,9 @@ extension ServerSessionTests {
             try await eventually {
                 host.layoutSubtreeIfNeeded()
                 return viewer.image?.height == 2048 && tile.thumbnailImage?.height == 512 &&
-                    media.peekCachedImage(for: strip)?.pixelHeight == 384 && media.waitingDisplayCount == 0
+                    images.current[photo.id]?.height == 384 && media.waitingDisplayCount == 0
             }
+            #expect(images.current[photo.id] === media.peekCachedImage(for: strip)?.image)
             #expect(viewer.surface?.bounds.size == bounds)
             #expect(viewer.image === media.peekCachedImage(for: fit)?.image)
             #expect(tile.thumbnailImage === media.peekCachedImage(for: sheet)?.image)
@@ -113,6 +129,92 @@ extension ServerSessionTests {
             let sources = await session.preferredPrimary
             #expect(transfers == expected + (paired ? [2048] : []))
             #expect(sources == Array(repeating: false, count: expected.count) + (paired ? [true] : []))
+        }
+    }
+
+    private struct StripHost: View {
+        let workspace: Workspace
+        let tab: ReviewTab
+        let session: PreviewSession
+        @FocusState private var focus: PreviewFocus?
+
+        var body: some View {
+            PreviewFilmstrip(workspace: workspace, tab: tab, mode: .preview, position: .bottom,
+                             focus: $focus, session: session)
+                .environment(\.displayScale, 1)
+        }
+    }
+
+    @Test func mountedFilmstripFollowsFocusAndKeepsPixelsWhenRefinementFails() async throws {
+        try await fixture(count: 2) { root, workspace, session, server in
+            for i in 0...1 { try portrait(at: root.appending(path: "A\(i).jpg")) }
+            server.open([])
+            try await eventually { !server.loading && server.connected }
+            let tab = server.tab, media = workspace.media
+            let a = tab.visible[0], b = tab.visible[1]
+            tab.mode = .preview
+            tab.focus = a.id
+            tab.selection = [a.id]
+            await session.renderPreviews(using: media, withCache: true)
+            await media.handleMemoryPressure(.warning)
+            await session.holdPreviews([384])
+            let preview = PreviewSession(), images = FilmstripImages()
+            let host = NSHostingView(rootView: StripHost(workspace: workspace, tab: tab, session: preview)
+                .environment(\.filmstripImages, images))
+            let frame = NSRect(x: 0, y: 0, width: 900, height: 112)
+            let window = PreviewReplayWindow(contentRect: frame, styleMask: [.titled], backing: .buffered, defer: true)
+            defer { window.orderOut(nil); window.contentView = nil }
+            host.frame = frame
+            window.contentView = host
+            try await eventually {
+                host.layoutSubtreeIfNeeded()
+                return media.waitingDisplayCount == 2
+            }
+            try await waitForPreview { await session.previews == [384] }
+            tab.focus = b.id
+            try await eventually {
+                host.layoutSubtreeIfNeeded()
+                return preview.filmstrip.origin.x > 0
+            }
+            // Supply both Fit replies independently of the stalled thumbnail queue.
+            @MainActor func supplyFit(_ photo: PhotoCapture) async throws -> CGImage {
+                let row = try #require(server.rows[photo.id])
+                let result = try await session.images([row], size: 2048, preferPrimary: false)
+                let fit = try #require(result[row.id])
+                let request = reviewRequest(photo, representation: .fit, pixels: 2048, pairedJPEG: true)
+                media.rememberServerImage(fit, for: request)
+                return fit.image
+            }
+            let first = try await supplyFit(a)
+            let second = try await supplyFit(b)
+            try await eventually {
+                host.layoutSubtreeIfNeeded()
+                return images.current[b.id] === second
+            }
+            #expect(images.current[a.id] == nil && images.first[a.id] == nil)
+            #expect(images.first[b.id] === second)
+            tab.focus = a.id
+            try await eventually {
+                host.layoutSubtreeIfNeeded()
+                return images.current[a.id] === first
+            }
+            let point = CGPoint(x: 14, y: 0)
+            preview.filmstrip.userScrolled(to: point, in: tab)
+            let unavailable = try #require(server.rows[a.id])
+            await session.omitPreview(unavailable.id)
+            await session.holdPreviews([])
+            try await eventually {
+                host.layoutSubtreeIfNeeded()
+                return images.current[b.id]?.height == 384 && media.waitingDisplayCount == 0
+            }
+            #expect(images.current[a.id] === first)
+            #expect(preview.filmstrip.origin == point)
+            #expect(tab.previewFocus == a.id && tab.selection == [a.id])
+            let groups = await session.previewGroups
+            let sizes = await session.previews
+            let thumbnails = zip(groups, sizes).filter { $0.1 == 384 }.flatMap { $0.0 }
+            #expect(thumbnails.sorted() == server.rows.values.map(\.id).sorted())
+            #expect(await session.downloads.isEmpty)
         }
     }
 
@@ -162,6 +264,100 @@ extension ServerSessionTests {
         }
     }
 
+    @Test(arguments: [true, false])
+    func pendingTileBorrowsFitOnlyAtCurrentFocus(_ initial: Bool) async throws {
+        try await fixture(count: 2) { root, workspace, session, server in
+            try portrait(at: root.appending(path: "A0.jpg"))
+            server.open([])
+            try await eventually { !server.loading && server.connected }
+            let tab = server.tab, media = workspace.media
+            let original = tab.visible[0], other = tab.visible[1]
+            let fit = reviewRequest(original, representation: .fit, pixels: 2048, pairedJPEG: true)
+            let thumb = reviewRequest(original, representation: .thumbnail, pixels: 512, pairedJPEG: true)
+            await session.renderPreviews(using: media, withCache: true)
+            await session.holdPreviews([2048, 512])
+            let lead = Task { try await media.image(for: fit, priority: .preview) }
+            defer { lead.cancel() }
+            try await waitForPreview { await session.previews == [2048] }
+            let tile = PhotoTile(nibName: nil, bundle: nil)
+            tab.focus = initial ? original.id : other.id
+            tile.show(capture: original, request: thumb, selected: false, focused: initial,
+                      workspace: workspace, lease: tab.lease, tab: tab)
+            try await eventually { media.waitingDisplayCount == 1 }
+            try await waitForPreview { await session.cacheChecks > 0 }
+            tab.focus = initial ? other.id : original.id
+            tile.show(capture: original, request: thumb, selected: false, focused: !initial,
+                      workspace: workspace, lease: tab.lease, tab: tab)
+            // Hold the exact thumbnail long enough to inspect the borrowed pixels.
+            await media.handleMemoryPressure(.warning)
+            await session.holdPreviews([512])
+            let borrowed = try await lead.value
+            #expect((tile.thumbnailImage === borrowed.image) == !initial)
+            if initial {
+                #expect(tile.thumbnailImage == nil)
+                tab.focus = original.id
+                tile.show(capture: original, request: thumb, selected: false, focused: true,
+                          workspace: workspace, lease: tab.lease, tab: tab)
+                #expect(tile.thumbnailImage === borrowed.image)
+            }
+            try await waitForPreview { await session.previews == [2048, 512] }
+            await media.handleMemoryPressure(.normal)
+            await session.holdPreviews([])
+            try await eventually { tile.thumbnailImage?.height == 512 }
+            #expect(await session.previews == [2048, 512])
+            tile.prepareForReuse()
+        }
+    }
+
+    @Test func pairedFallbackTracksTheJPEGWithoutChangingSelection() async throws {
+        try await fixture { root, workspace, session, server in
+            let jpg = root.appending(path: "A0.jpg")
+            try Data("Unsupported RAW".utf8).write(to: root.appending(path: "A0.ARW"))
+            server.open([])
+            try await eventually { !server.loading && server.connected }
+            let tab = server.tab, media = workspace.media
+            let a = try #require(tab.focused)
+            try #require(a.primary.kind == .raw && a.raster != nil)
+            await session.renderPreviews(using: media, withCache: true)
+            let q = reviewRequest(a, representation: .fit, pixels: 2048, pairedJPEG: false)
+            let shown = try await media.image(for: q, priority: .preview)
+            workspace.select(a.id, surfaceMode: .preview)
+            let focus = tab.focus, selection = tab.selection
+            let frame = PreviewLoadedFrame(captureID: a.id, request: q, image: shown, leaseID: ObjectIdentifier(tab.lease))
+            let detail = await PreviewRequestPlan.detailRequest(for: a).inspectionRequest()
+            let developed = reviewRequest(a, representation: .fit, pixels: 2048, pairedJPEG: true)
+            _ = try await media.image(for: developed, priority: .preview)
+            try Data("<x:xmpmeta xmlns:x='adobe:ns:meta/'/>".utf8).write(to: root.appending(path: "A0.xmp"))
+            await server.checkFolder()
+            let marked = try #require(tab.byID[a.id])
+            #expect(marked.files.count == a.files.count + 1)
+            #expect(frame.belongs(to: marked))
+            #expect(reviewRequest(marked, representation: .fit, pixels: 2048, pairedJPEG: false) == q)
+            #expect(try await media.image(for: q, priority: .preview).image === shown.image)
+            try FileManager.default.removeItem(at: jpg)
+            try portrait(at: jpg)
+            await server.checkFolder()
+            let updated = try #require(tab.byID[a.id])
+            let replacement = reviewRequest(updated, representation: .fit, pixels: 2048, pairedJPEG: false)
+            #expect(a.raster?.revision != updated.raster?.revision && a.primary == updated.primary)
+            #expect(!frame.belongs(to: updated))
+            #expect(!PreviewRequestPlan.canReuse(q, for: replacement))
+            let bounded = PreviewRequestPlan.detailRequest(for: updated, pixels: 4096)
+            #expect(await bounded.inspectionRequest() == detail)
+            #expect(PreviewRequestPlan.canReuse(detail, for: bounded))
+            #expect(!PreviewRequestPlan.canReuse(PreviewRequestPlan.detailRequest(for: updated), for: detail))
+            #expect(media.peekCachedImage(for: replacement) == nil)
+            await #expect(throws: CancellationError.self) { try await media.image(for: q, priority: .preview) }
+            let second = try await media.image(for: replacement, priority: .preview)
+            let next = reviewRequest(updated, representation: .fit, pixels: 2048, pairedJPEG: true)
+            let jpeg = try await media.image(for: next, priority: .preview)
+            #expect(shown.pixelHeight == 24 && second.pixelHeight == 2048 && jpeg.pixelHeight == 2048)
+            #expect(second.image !== jpeg.image && second.image !== shown.image)
+            #expect(tab.focus == focus && tab.selection == selection)
+            #expect(await session.preferredPrimary == [true, false, true, false])
+        }
+    }
+
     /// Wait on a real, lower-priority thumbnail while an unrelated download is blocked.
     /// A faster network or a cache hit at the front of the download queue cannot pass this check.
     @Test(arguments: [512, 2048])
@@ -180,6 +376,8 @@ extension ServerSessionTests {
             let download = Task { try await media.image(for: lead, priority: .preview) }
             try await waitForPreview { await session.previews == [first] }
             let next = Task { await server.image(neighbor.id, size: 1280, priority: .previewFitLookahead) }
+            // For Fit, let the larger reply arrive during the suspended miss.
+            if first == 2048 { await session.holdCache(true) }
             let tile = Task { try await media.image(for: target, priority: .visible) }
             let duplicate = Task { try await media.image(for: target, priority: .visible) }
             try await waitForPreview { await session.cacheChecks > 0 }
@@ -187,11 +385,13 @@ extension ServerSessionTests {
             await session.holdPreviews([1280])
             let source = try await download.value
             try await waitForPreview { await session.previews == [first, 1280] }
+            if first == 2048 { await session.holdCache(false) }
             try await eventually { media.peekCachedImage(for: target) != nil }
             let exact = try await tile.value
             #expect(exact.pixelHeight == target.serverPreviewSize && exact.pixelHeight < source.pixelHeight)
             #expect(!exact.isNativeResolution)
             #expect(try await duplicate.value.image === exact.image)
+            #expect(await session.cacheChecks == 2)
             #expect(await session.previews == [first, 1280])
             await session.holdPreviews([])
             #expect(await next.value != nil)
@@ -228,6 +428,40 @@ extension ServerSessionTests {
             #expect(primary.pixelHeight == 384 && primary.image !== local?.image)
             #expect(await session.previews == [2048, 1280, 512, 384])
             #expect(await session.preferredPrimary == [false, false, false, true])
+        }
+    }
+
+    @Test func identicalQueuedThumbnailsShareAMissAndKeepSeparateCancellations() async throws {
+        try await fixture(count: 3) { _, workspace, session, server in
+            let tab = server.tab
+            let row = try #require(server.rows[tab.visible[0].id])
+            let neighbor = try #require(server.rows[tab.visible[1].id])
+            let last = try #require(server.rows[tab.visible[2].id])
+            let queue = ServerPreviewQueue(client: session)
+            defer { queue.reset() }
+            await session.renderPreviews(using: workspace.media, withCache: true)
+            await session.holdPreviews([1280])
+            let busy = Task { try await queue.image(neighbor, size: 1280, priority: .previewFitLookahead) }
+            try await waitForPreview { await session.previews == [1280] }
+            await session.holdCache(true)
+            let first = Task { try await queue.image(row, size: 384, priority: .visible) }
+            try await waitForPreview { await session.cachePaused }
+            let second = Task { try await queue.image(row, size: 384, priority: .visible, focused: true) }
+            let third = Task { try await queue.image(row, size: 384, priority: .visible) }
+            // This distinct lookup is a barrier after the three viewers.
+            let tail = Task { try await queue.image(last, size: 512, priority: .visible) }
+            await Task.yield()
+            await session.holdCache(false)
+            try await waitForPreview { await session.cacheChecks >= 2 }
+            first.cancel()
+            await #expect(throws: CancellationError.self) { try await first.value }
+            await session.holdPreviews([])
+            _ = try await busy.value
+            let shared = try #require(try await second.value)
+            #expect(try await third.value?.image === shared.image)
+            _ = try await tail.value
+            #expect(await session.cacheChecks == 2)
+            #expect(await session.previews == [1280, 384, 512])
         }
     }
 
@@ -274,6 +508,47 @@ extension ServerSessionTests {
         let end = ContinuousClock.now + .seconds(3)
         while !(await ready()), ContinuousClock.now < end { try await Task.sleep(for: .milliseconds(2)) }
         try #require(await ready())
+    }
+
+    @Test func remoteLookaheadBatchesNeighborsAndYieldsToNewFocus() async throws {
+        try await fixture(count: 7) { _, workspace, session, server in
+            let tab = server.tab, media = workspace.media
+            let photos = tab.visible
+            let requests = photos.map { PreviewRequestPlan.quickRequest(for: $0, pairedJPEG: true) }
+            let ids = try photos.map { photo in try #require(server.rows[photo.id]?.id) }
+            tab.focus = photos[3].id
+            tab.selection = [photos[0].id]
+            await session.renderPreviews(using: media)
+            await session.holdPreviews([1280, 384])
+            let first = Task { await server.image(photos[3].id, size: 1280, priority: .preview) }
+            try await waitForPreview { await session.previews == [1280] }
+
+            // All six neighbors are cold. Let Preview queue work behind the current Fit.
+            let lookahead = PreviewLookahead(.thumbnail)
+            defer { lookahead.cancel() }
+            let work = PreviewLookaheadWork(
+                scope: .init(tabID: tab.id, leaseID: ObjectIdentifier(tab.lease), layout: tab.layoutGeneration,
+                             mode: .preview, prefersPairedJPEG: true, pixels: PreviewRequestPlan.quickPixels),
+                position: 3, current: requests[3], forward: Array(requests[4...]), backward: Array(requests[..<3].reversed()))
+            lookahead.update(work, using: media, lease: tab.lease)
+            await session.holdPreviews([384])
+            #expect(await first.value != nil)
+            try await waitForPreview { await session.previews == [1280, 384] }
+            let batch = await session.previewGroups[1]
+            #expect(batch.count == 4 && batch.contains(ids[2]) && batch.contains(ids[4]))
+
+            tab.focus = photos[4].id
+            let next = Task { await server.image(photos[4].id, size: 2048, priority: .preview) }
+            await session.holdPreviews([])
+            #expect(await next.value != nil)
+            let neighbors = requests.filter { $0 != work.current }
+            try await eventually { neighbors.allSatisfy { media.peekCachedImage(for: $0) != nil } }
+            let groups = await session.previewGroups
+            #expect(await session.previews.prefix(3) == [1280, 384, 2048])
+            #expect(groups[2] == [ids[4]])
+            #expect((batch + groups.dropFirst(3).flatMap { $0 }).sorted() == ids.filter { $0 != ids[3] }.sorted())
+            #expect(tab.focus == photos[4].id && tab.selection == [photos[0].id])
+        }
     }
 
     @Test func focusedTileLeadsAndFitCanOvertakeWaitingNeighbors() async throws {

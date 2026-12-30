@@ -2,6 +2,19 @@ import Foundation
 import FrameReviewMetadata
 import CSlugBuild
 
+/// Long edges in ascending order. Commands continue to carry the integer.
+public enum ServerPreviewSize: Int, CaseIterable, Sendable {
+    case smallThumbnail = 384, largeThumbnail = 512
+    case smallFit = 1280, largeFit = 2048
+
+    public var isThumbnail: Bool {
+        switch self {
+        case .smallThumbnail, .largeThumbnail: true
+        case .smallFit, .largeFit: false
+        }
+    }
+}
+
 /// Versioned, length-prefixed records over an authenticated, ordered byte stream.
 /// Clients can refer only to rows issued by the current worker.
 public enum SlugWire {

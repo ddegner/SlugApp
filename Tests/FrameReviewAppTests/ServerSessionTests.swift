@@ -54,6 +54,8 @@ actor InProcessServer: ServerSession {
     var fieldBatches = [[String]]()
     var previews = [Int]()
     private var heldPreviewSizes = Set<Int>()
+    private var omittedPreviewID: String?
+    func omitPreview(_ id: String) { omittedPreviewID = id }
     private var usePreviewCache = false
     func holdPreviews(_ sizes: Set<Int>) { heldPreviewSizes = sizes }
     var previewGroups = [[String]]()
@@ -244,7 +246,7 @@ actor InProcessServer: ServerSession {
         guard let previewMedia,
               case .previews(let data) = try await command(.previews(ids: missing.map(\.id), size: size,
                   preferPrimary: preferPrimary, revisions: revisions)) else { return [:] }
-        for photo in missing {
+        for photo in missing where photo.id != omittedPreviewID {
             if let bytes = data[photo.id] {
                 result[photo.id] = await previewMedia.serverImage(photo, namespace: peerID, size: size, preferPrimary: preferPrimary, received: bytes)
             }

@@ -38,7 +38,8 @@ struct EyeFocusInput: Sendable {
         guard !source.url.isFileURL else { return await localFileIsCurrent() }
         guard let server, server.connected, !server.loading, server.workspace?.serverReview === server,
               server.generation == key.serverGeneration, server.tab.lease === lease else { return false }
-        return server.tab.byID[key.captureID]?.primary == source
+        guard let current = server.tab.byID[key.captureID], current.primary == source else { return false }
+        return key.request.matches(current.imageIdentity)
     }
 
     @concurrent private func localFileIsCurrent() async -> Bool {

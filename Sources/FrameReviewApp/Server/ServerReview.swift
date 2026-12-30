@@ -347,7 +347,7 @@ final class ServerReview {
     private func rendition(_ request: ReviewImageRequest, priority: ReviewImagePriority) async throws -> ReviewImage {
         let key = request.url.deletingLastPathComponent().lastPathComponent
         guard isActive, let capture = tab.byID[key],
-              capture.files.contains(where: { $0.url == request.url && $0.revision == request.revision })
+              request.matches(capture.imageIdentity)
         else { throw CancellationError() }
         if request.requestsRemoteOriginal {
             guard priority == .preview || priority == .visible, let row = rows[key],

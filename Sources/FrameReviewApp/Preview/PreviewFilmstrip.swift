@@ -1,6 +1,17 @@
 import FrameReviewCore
 import SwiftUI
 
+#if SWIFT_PACKAGE
+/// The test host observes the image handed to SwiftUI, independently of the cache.
+@MainActor protocol FilmstripImageObserver: AnyObject {
+    func record(_ id: String, _ image: CGImage?)
+}
+
+extension EnvironmentValues {
+    @Entry var filmstripImages: (any FilmstripImageObserver)?
+}
+#endif
+
 struct PreviewFilmstrip: View {
     let workspace: Workspace
     let tab: ReviewTab
@@ -381,6 +392,9 @@ private struct PreviewFilmstripTile: View, Equatable {
     @Environment(\.reviewWindowContrast) private var windowContrast
     let choose: (Bool, NSEvent.ModifierFlags) -> Void
     let aspect: (CGFloat) -> Void
+    #if SWIFT_PACKAGE
+    @Environment(\.filmstripImages) private var filmstripImages
+    #endif
     @State private var rendition: (request: ReviewImageRequest, image: ReviewImage)?
     @State private var interim: (request: ReviewImageRequest, lease: ObjectIdentifier, pixels: CGImage)?
     @State private var failedRequest: ReviewImageRequest?
@@ -404,7 +418,7 @@ private struct PreviewFilmstripTile: View, Equatable {
             pairedJPEG: workspace.preferences.preferPairedJPEG)
         let cached = workspace.media.peekCachedGridThumbnail(for: request)
         let retained = rendition.flatMap {
-            $0.request.url == request.url && $0.request.revision == request.revision ? $0.image : nil
+            $0.request.hasSameSource(as: request) ? $0.image : nil
         }
         let image = cached ?? retained ?? workspace.media.peekCachedThumbnail(for: request)
         // A cached thumbnail from this revision is sufficient until the arrow is released.
@@ -413,8 +427,14 @@ private struct PreviewFilmstripTile: View, Equatable {
         VStack(spacing: 0) {
             // Temporary pixels change neither the strip geometry nor the drag image.
             let borrowed = interim?.request == request && interim?.lease == ObjectIdentifier(lease) ? interim?.pixels : nil
-            ReviewFittedPhoto(image: image?.image ?? borrowed, filmstrip: true)
+            let photo = ReviewFittedPhoto(image: image?.image ?? borrowed, filmstrip: true)
+            photo
                 .overlay(alignment: .topTrailing) { FilmstripMarks(entry: entry, width: width).padding(6) }
+                #if SWIFT_PACKAGE
+                .onChange(of: photo.image.map(ObjectIdentifier.init), initial: true) { _, _ in
+                    filmstripImages?.record(capture.id, photo.image)
+                }
+                #endif
             filename.frame(height: OriginalAspectGeometry.filmstripNameHeight)
         }
         .contentShape(Rectangle())
@@ -460,14 +480,21 @@ private struct PreviewFilmstripTile: View, Equatable {
         .onChange(of: image.map { CGSize(width: $0.pixelWidth, height: $0.pixelHeight) }, initial: true) { _, size in
             if let size { aspect(size.width / max(1, size.height)) }
         }
+        .onChange(of: current) { _, focused in
+            guard focused, image == nil, interim == nil, loadPriority == .visible || loadPriority == .preview,
+                  let borrowed = workspace.media.peekFocusedThumbnail(for: request) else { return }
+            interim = (request, ObjectIdentifier(lease), borrowed.image)
+        }
         .task(id: ThumbnailWork(request: request, lease: ObjectIdentifier(lease), priority: loadPriority)) {
             interim = nil
             guard let priority = loadPriority else { return }
             defer { withExtendedLifetime(lease) {} }
             let value =
                 if let cached { cached } else {
-                    try? await workspace.media.displayImage(for: request, priority: priority, includeFit: current) { early in
-                        guard image == nil, tab.lease === lease, tab.byID[capture.id]?.imageIdentity == capture.imageIdentity
+                    try? await workspace.media.displayImage(
+                        for: request, priority: priority, canBorrowFit: { tab.previewFocus == capture.id }
+                    ) { early in
+                        guard image == nil, interim == nil, tab.lease === lease, tab.byID[capture.id]?.imageIdentity == capture.imageIdentity
                         else { return }
                         interim = (request, ObjectIdentifier(lease), early.image)
                     }

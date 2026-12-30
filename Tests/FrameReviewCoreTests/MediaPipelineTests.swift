@@ -659,6 +659,79 @@ struct MediaPipelineTests {
         await #expect(throws: RemoteError.self) { try await offline.images([original], size: 384) }
     }
 
+    @Test func remoteRequestsChooseOnlySupportedWireSizes() {
+        func size(_ representation: ReviewImageRepresentation, _ pixels: Int) -> Int {
+            ReviewImageRequest(url: URL(string: "slug://server/photo")!, revision: "v1", isRAW: false,
+                               representation: representation, maximumPixelSize: pixels).serverPreviewSize
+        }
+        #expect([383, 384, 385, 512, 513].map { size(.thumbnail, $0) } == [384, 384, 512, 512, 512])
+        #expect([384, 1279, 1280, 1281, 4096].map { size(.fit, $0) } == [1280, 1280, 1280, 2048, 2048])
+        #expect(size(.detail, 384) == 2048)
+    }
+
+    @Test func localReductionsNeverSupplyAnotherReductionAndYieldToWorkerJPEGs() async throws {
+        let dir = testTemporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let url = dir.appending(path: "photo.jpg")
+        // Rounding 1024 x 257 to 512 first would give a different height at 384.
+        try writeRaster(at: url, type: .jpeg, width: 1024, height: 257, orientation: .up)
+        let fit = try Data(contentsOf: url)
+        let photo = RemotePhoto(id: "one", files: [RemoteFile(name: "photo.jpg", kind: .raster,
+            revision: "v1", bytes: Int64(fit.count), modified: .distantPast)], ambiguous: false)
+        let media = MediaPipeline(cacheDirectory: dir.appending(path: "cache"))
+        let scope = "peer|root|renderer|photos"
+        _ = try #require(await media.serverImage(photo, namespace: scope, size: 1280, received: fit))
+        let large = try #require(await media.serverImage(photo, namespace: scope, size: 512))
+        let small = try #require(await media.serverImage(photo, namespace: scope, size: 384))
+        #expect(large.pixelHeight == 129 && small.pixelHeight == 96)
+        try writeRaster(at: url, type: .jpeg, width: 512, height: 127, orientation: .up)
+        let jpeg = try Data(contentsOf: url)
+        let real = try #require(await media.serverImage(photo, namespace: scope, size: 512, received: jpeg))
+        #expect(real.pixelHeight == 127 && real.image !== large.image)
+        #expect(await media.serverImage(photo, namespace: scope, size: 512)?.image === real.image)
+        await media.discardDecodedImages()
+        // A decoded Fit takes precedence over the worker thumbnail still on disk.
+        #expect(await media.serverImage(photo, namespace: scope, size: 1280)?.pixelHeight == 257)
+        #expect(await media.serverImage(photo, namespace: scope, size: 384)?.pixelHeight == 96)
+        #expect(await media.serverImage(photo, namespace: scope, size: 512)?.pixelHeight == 127)
+    }
+
+    @Test func remoteRepliesAndDiskHitsRespectPressureWhileViewsKeepTheirPixels() async throws {
+        let dir = testTemporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let url = dir.appending(path: "photo.jpg")
+        try writeRaster(at: url, type: .jpeg, width: 384, height: 384, orientation: .up)
+        let data = try Data(contentsOf: url)
+        let photos = (0..<5).map { index in
+            RemotePhoto(id: "\(index)", files: [RemoteFile(name: "\(index).jpg", kind: .raster,
+                revision: "v1", bytes: Int64(data.count), modified: .distantPast)], ambiguous: false)
+        }
+        let media = MediaPipeline(cacheDirectory: dir.appending(path: "cache"), memoryLimit: 4 * 384 * 384 * 4)
+        let scope = "peer|root|renderer|photos"
+        await media.handleMemoryPressure(.warning)
+        var visible = [ReviewImage]()
+        for row in photos {
+            let image = try #require(await media.serverImage(row, namespace: scope, size: 384, received: data))
+            visible.append(image)
+        }
+        #expect(await media.serverImage(photos[4], namespace: scope, size: 384)?.image === visible[4].image)
+        #expect(await media.serverImage(photos[3], namespace: scope, size: 384)?.image !== visible[3].image)
+        #expect(await media.serverImage(photos[4], namespace: scope, size: 384)?.image !== visible[4].image)
+        await media.handleMemoryPressure(.critical)
+        for row in photos {
+            let reply = try #require(await media.serverImage(row, namespace: scope, size: 384, received: data))
+            let disk = try #require(await media.serverImage(row, namespace: scope, size: 384))
+            #expect(reply.image !== disk.image)
+            #expect(await media.serverImage(row, namespace: scope, size: 384)?.image !== disk.image)
+        }
+        #expect(visible.allSatisfy { $0.pixelHeight == 384 })
+        await media.handleMemoryPressure(.normal)
+        let restored = try #require(await media.serverImage(photos[0], namespace: scope, size: 384))
+        #expect(await media.serverImage(photos[0], namespace: scope, size: 384)?.image === restored.image)
+    }
+
     @Test func cachedServerPreviewsReduceOnlyMissingThumbnailsAndReuseTheLargerFileOnDisk() async throws {
         let dir = testTemporaryDirectory.appending(path: UUID().uuidString)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)

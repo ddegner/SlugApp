@@ -83,11 +83,14 @@ fileprivate struct ReviewPixelDimensions: Hashable, Sendable {
 }
 
 public struct ReviewImageRequest: Hashable, Sendable {
-    public static let browsingFallbackPixels = 1280
-    public static let maximumCameraPreviewPixels = 2048
+    public static let browsingFallbackPixels = ServerPreviewSize.smallFit.rawValue
+    public static let maximumCameraPreviewPixels = ServerPreviewSize.largeFit.rawValue
 
     public var serverPreviewSize: Int {
-        if representation == .thumbnail { return maximumPixelSize <= 384 ? 384 : 512 }
+        if representation == .thumbnail {
+            let small = ServerPreviewSize.smallThumbnail.rawValue
+            return maximumPixelSize <= small ? small : ServerPreviewSize.largeThumbnail.rawValue
+        }
         if representation.isFit && maximumPixelSize <= Self.browsingFallbackPixels { return Self.browsingFallbackPixels }
         return Self.maximumCameraPreviewPixels
     }
@@ -96,6 +99,21 @@ public struct ReviewImageRequest: Hashable, Sendable {
     public let revision: String
     public let isRAW: Bool
     public let representation: ReviewImageRepresentation
+    /// The worker can fall back to the other image in a pair. Native
+    /// inspection still identifies only the original file.
+    public struct RemoteCompanion: Hashable, Sendable {
+        private let url: URL
+        private let revision: String
+
+        public init?(of source: URL, in image: PhotoCapture.ImageIdentity) {
+            guard let raster = image.raster, raster.url != image.primary.url else { return nil }
+            let partner = image.primary.url == source ? raster : image.primary
+            url = partner.url
+            revision = partner.revision
+        }
+    }
+
+    public let remoteCompanion: RemoteCompanion?
     public let maximumPixelSize: Int
     fileprivate let inspectedDimensions: ReviewPixelDimensions?
 
@@ -108,8 +126,10 @@ public struct ReviewImageRequest: Hashable, Sendable {
         revision: String,
         isRAW: Bool,
         representation: ReviewImageRepresentation,
-        maximumPixelSize: Int
+        maximumPixelSize: Int,
+        remoteCompanion: RemoteCompanion? = nil
     ) {
+        self.remoteCompanion = remoteCompanion
         self.url = url
         self.revision = revision
         self.isRAW = isRAW
@@ -123,8 +143,21 @@ public struct ReviewImageRequest: Hashable, Sendable {
         revision = request.revision
         isRAW = request.isRAW
         representation = request.representation
+        remoteCompanion = request.remoteCompanion
         maximumPixelSize = dimensions.longSide
         inspectedDimensions = dimensions
+    }
+
+    public func matches(_ image: PhotoCapture.ImageIdentity) -> Bool {
+        let file = image.primary.url == url ? image.primary : image.raster
+        guard let file, file.url == url, file.revision == revision, (file.kind == .raw) == isRAW else { return false }
+        return url.isFileURL || requestsRemoteOriginal || remoteCompanion == RemoteCompanion(of: url, in: image)
+    }
+
+    public func hasSameSource(as other: Self) -> Bool {
+        let primaryOnly = requestsRemoteOriginal || other.requestsRemoteOriginal
+        return MediaPipeline.RenditionIdentity(self, primaryOnly: primaryOnly)
+            == MediaPipeline.RenditionIdentity(other, primaryOnly: primaryOnly)
     }
 
     /// Requests source pixels for inspection using asynchronously read image dimensions.
@@ -213,7 +246,8 @@ public struct ReviewImage: Sendable {
     public let cameraFrame: CGRect?
     fileprivate let decoderBuild: String?
     fileprivate let skipsDiskCache: Bool
-    fileprivate let serverRequest: ReviewImageRequest?
+    fileprivate enum ServerOrigin: Sendable { case worker, reduction }
+    fileprivate let server: (request: ReviewImageRequest, origin: ServerOrigin)?
 
     package init(
         image: CGImage, source: ReviewImageSource, isNativeResolution: Bool = false, cameraFrame: CGRect? = nil
@@ -224,9 +258,10 @@ public struct ReviewImage: Sendable {
 
     fileprivate init(
         image: CGImage, source: ReviewImageSource, isNativeResolution: Bool = false, decoderBuild: String? = nil,
-        skipsDiskCache: Bool = false, cameraFrame: CGRect? = nil, serverRequest: ReviewImageRequest? = nil
+        skipsDiskCache: Bool = false, cameraFrame: CGRect? = nil,
+        server: (request: ReviewImageRequest, origin: ServerOrigin)? = nil
     ) {
-        self.serverRequest = serverRequest
+        self.server = server
         self.cameraFrame = cameraFrame
         self.image = image
         self.source = source
@@ -348,18 +383,21 @@ public actor MediaPipeline {
         var lastAccess: UInt64
     }
 
-    private struct RenditionIdentity: Hashable, Sendable {
+    fileprivate struct RenditionIdentity: Hashable, Sendable {
         let url: URL
         let revision: String
         let isRAW: Bool
+        let remoteCompanion: ReviewImageRequest.RemoteCompanion?
 
-        init(_ request: ReviewImageRequest) {
+        init(_ request: ReviewImageRequest, primaryOnly: Bool = false) {
+            remoteCompanion = primaryOnly ? nil : request.remoteCompanion
             url = request.url
             revision = request.revision
             isRAW = request.isRAW
         }
 
         init(_ file: PhotoFile) {
+            remoteCompanion = nil
             url = file.url
             revision = file.revision
             isRAW = file.kind == .raw
@@ -368,7 +406,7 @@ public actor MediaPipeline {
 
     private struct WaitingDisplay: Sendable {
         let size: Int
-        let includeFit: Bool
+        let canBorrowFit: @MainActor @Sendable () -> Bool
         let show: @MainActor @Sendable (ReviewImage) -> Void
     }
 
@@ -402,7 +440,7 @@ public actor MediaPipeline {
         }
 
         mutating func remember(_ image: ReviewImage, for request: ReviewImageRequest) {
-            guard let key = image.serverRequest, entries[key]?.value.image === image.image,
+            guard let key = image.server?.request, entries[key]?.value.image === image.image,
                   request.serverPreviewSize == key.maximumPixelSize else { return }
             let file = RenditionIdentity(request)
             serverKeys[file, default: [:]][key.maximumPixelSize] = key
@@ -435,7 +473,7 @@ public actor MediaPipeline {
 
         mutating func thumbnail(for request: ReviewImageRequest) -> ReviewImage? {
             if !request.url.isFileURL, let keys = serverKeys[RenditionIdentity(request)],
-               let cached = keys[512] ?? keys[384] { return image(for: cached) }
+               let cached = keys[ServerPreviewSize.largeThumbnail.rawValue] ?? keys[ServerPreviewSize.smallThumbnail.rawValue] { return image(for: cached) }
             let candidates = renditions[RenditionIdentity(request)] ?? []
             guard let match = candidates.lazy.filter({ $0.representation == .thumbnail }).max(
                 by: { $0.maximumPixelSize < $1.maximumPixelSize }
@@ -622,26 +660,37 @@ public actor MediaPipeline {
     /// once, outside the cache lock, to blank views of the same file and revision.
     @MainActor public func rememberServerImage(_ image: ReviewImage, for request: ReviewImageRequest) {
         guard request.url.scheme == "slug" else { return }
-        let displays = memory.withLock { cache -> [WaitingDisplay] in
+        let file = RenditionIdentity(request)
+        let displays = memory.withLock { cache in
             cache.remember(image, for: request)
-            let file = RenditionIdentity(request)
-            guard let waiting = cache.waitingDisplays[file],
-                  request.representation == .thumbnail || request.representation.isFit else { return [] }
-            var ready = [WaitingDisplay]()
-            for (token, display) in waiting where display.includeFit || !request.representation.isFit {
-                cache.stopWaiting(token, for: file)
-                if display.size != request.serverPreviewSize { ready.append(display) }
-            }
-            return ready
+            return cache.waitingDisplays[file]
         }
-        for display in displays { display.show(image) }
+        guard let displays, request.representation == .thumbnail || request.representation.isFit else { return }
+        // Focus can move without restarting a download. Read view state on
+        // the main actor, outside the cache lock. Other tiles keep waiting.
+        for (token, display) in displays {
+            if request.representation.isFit && !display.canBorrowFit() { continue }
+            let waiting = memory.withLock { cache in
+                guard cache.waitingDisplays[file]?[token] != nil else { return false }
+                cache.stopWaiting(token, for: file)
+                return true
+            }
+            if waiting, display.size != request.serverPreviewSize { display.show(image) }
+        }
+    }
+
+    /// A blank thumbnail just gained focus while its own load is pending.
+    public nonisolated func peekFocusedThumbnail(for request: ReviewImageRequest) -> ReviewImage? {
+        guard request.url.scheme == "slug", request.representation == .thumbnail else { return nil }
+        return memory.withLock { $0.interimImage(for: request, includeFit: true) }
     }
 
     /// The quick image in Preview and the thumbnail views use the same path.
     /// Keep the original request and its priority, even when lending pixels.
     @MainActor public func displayImage(
         for request: ReviewImageRequest, priority: ReviewImagePriority,
-        useLocalGridParallelism: Bool = false, includeFit: Bool = false,
+        useLocalGridParallelism: Bool = false,
+        canBorrowFit: @escaping @MainActor @Sendable () -> Bool = { false },
         showInterim: @escaping @MainActor @Sendable (ReviewImage) -> Void
     ) async throws -> ReviewImage {
         guard request.url.scheme == "slug", request.representation == .thumbnail, !priority.isSpeculative else {
@@ -649,11 +698,12 @@ public actor MediaPipeline {
         }
         try Task.checkCancellation()
         let file = RenditionIdentity(request), token = UUID()
+        let includeFit = canBorrowFit()
         let interim = memory.withLock { cache -> ReviewImage? in
             if cache.image(for: request) != nil { return nil }
             if let image = cache.interimImage(for: request, includeFit: includeFit) { return image }
             cache.waitingDisplays[file, default: [:]][token] = WaitingDisplay(
-                size: request.serverPreviewSize, includeFit: includeFit, show: showInterim)
+                size: request.serverPreviewSize, canBorrowFit: canBorrowFit, show: showInterim)
             return nil
         }
         if let interim { showInterim(interim) }
@@ -692,12 +742,8 @@ public actor MediaPipeline {
             let image = try await source(request, priority)
             try Task.checkCancellation()
             guard memory.withLock({ $0.serverGeneration == generation }) else { throw CancellationError() }
-            if cacheResult, image.isNativeResolution, memoryPressure == .normal,
-               image.cost <= memoryLimit - reservedCost - diskWriteCost, peekCachedImage(for: request) == nil {
-                evictDecodedImages(toFit: image.cost)
-                memory.withLock { cache in
-                    if cache.serverGeneration == generation { cache.insert(image, for: request) }
-                }
+            if cacheResult, image.isNativeResolution, memoryPressure == .normal, peekCachedImage(for: request) == nil {
+                cacheDecoded(image, for: request, serverGeneration: generation)
             }
             return image
         }
@@ -773,7 +819,7 @@ public actor MediaPipeline {
     /// Returns the source-sized detail request while its decoded pixels are still in memory.
     public nonisolated func peekCachedInspectionRequest(for request: ReviewImageRequest) -> ReviewImageRequest? {
         guard request.representation == .detail else { return nil }
-        return memory.withLock { $0.inspections[RenditionIdentity(request)] }
+        return memory.withLock { $0.inspections[RenditionIdentity(request, primaryOnly: true)] }
     }
 
     /// Returns an exact grid image or a sufficiently sized primary HEIF rendition from memory.
@@ -849,7 +895,7 @@ public actor MediaPipeline {
             }
         }
         for (request, id) in speculative { cancel(for: request, subscriberID: id) }
-        let budget = pressure == .critical ? 0 : memoryLimit / 4
+        let budget = decodedBudget
         let discarded = memory.withLock { $0.evict(to: budget) }
         withExtendedLifetime(discarded) {}
     }
@@ -1046,15 +1092,7 @@ public actor MediaPipeline {
             // A one-use analysis sample can share a decode with a viewer. Only keep
             // the pixels if at least one remaining subscriber needs the rendition cached.
             let cacheResult = job.subscribers.values.contains(where: \.cacheResult)
-            if cacheResult {
-                evictDecodedImages(toFit: value.cost)
-                memory.withLock { $0.insert(value, for: request) }
-            }
-            if memoryPressure != .normal {
-                let budget = memoryPressure == .critical ? 0 : memoryLimit / 4
-                let discarded = memory.withLock { $0.evict(to: budget) }
-                withExtendedLifetime(discarded) {}
-            }
+            if cacheResult { cacheDecoded(value, for: request) }
             for subscriber in job.subscribers.values {
                 subscriber.continuation.resume(returning: value)
             }
@@ -1065,6 +1103,28 @@ public actor MediaPipeline {
                 persist(value, for: request, preparesFit: preparesFit)
             }
         }
+    }
+
+    private var decodedBudget: Int {
+        let available = memoryLimit - reservedCost - diskWriteCost
+        switch memoryPressure {
+        case .normal: return available
+        case .warning: return min(available, memoryLimit / 4)
+        case .critical: return 0
+        }
+    }
+
+    /// A visible view can still use pixels that the cache cannot afford to keep.
+    private func cacheDecoded(_ image: ReviewImage, for request: ReviewImageRequest, serverGeneration: UUID? = nil) {
+        let budget = decodedBudget
+        guard image.cost <= budget else { return }
+        let evicted = memory.withLock { cache -> [ReviewImage] in
+            if let serverGeneration, cache.serverGeneration != serverGeneration { return [] }
+            let removed = cache.evict(to: budget - image.cost)
+            cache.insert(image, for: request)
+            return removed
+        }
+        withExtendedLifetime(evicted) {}
     }
 
     private func evictDecodedImages(toFit cost: Int) {
@@ -1604,13 +1664,32 @@ extension MediaPipeline {
 
     private func serverRequest(_ photo: RemotePhoto, namespace: String, prefix: String,
                                size: Int, preferPrimary: Bool) -> ReviewImageRequest? {
+        guard let rendition = ServerPreviewSize(rawValue: size) else { return nil }
         let parts = [namespace, photo.id, String(size), preferPrimary ? "primary" : "developed"] +
             photo.files.filter(\.kind.isImage).flatMap { [$0.name, $0.revision] }
         guard let encoded = try? JSONEncoder().encode(parts) else { return nil }
         let key = SHA256.hash(data: encoded).map { String(format: "%02x", $0) }.joined()
         guard let url = URL(string: "slug://preview/" + prefix + key) else { return nil }
         return ReviewImageRequest(url: url, revision: key, isRAW: false,
-            representation: size <= 512 ? .thumbnail : .fit, maximumPixelSize: size)
+            representation: rendition.isThumbnail ? .thumbnail : .fit, maximumPixelSize: size)
+    }
+
+    /// A larger preview may have arrived while this batch was waiting.
+    /// Resolve each photo independently and preserve the order of the misses.
+    func cachedServerPreviews(_ photos: [RemotePhoto], namespace: String, size: Int, preferPrimary: Bool) throws
+        -> (images: [String: ReviewImage], missing: [RemotePhoto]) {
+        var results = [String: ReviewImage](), missing = [RemotePhoto]()
+        var revisions = [String: String]()
+        for row in photos {
+            try Task.checkCancellation()
+            if let previous = revisions.updateValue(row.revision, forKey: row.id) {
+                guard previous == row.revision else { throw RemoteError("Conflicting preview revisions.") }
+                continue
+            }
+            if let image = serverImage(row, namespace: namespace, size: size, preferPrimary: preferPrimary) { results[row.id] = image }
+            else { missing.append(row) }
+        }
+        return (results, missing)
     }
 
     /// Use the same decoded LRU and disk eviction queue as local photographs.
@@ -1620,21 +1699,18 @@ extension MediaPipeline {
         guard let request = serverRequest(photo, namespace: namespace, prefix: prefix, size: size,
                                           preferPrimary: preferPrimary) else { return nil }
         if let image = peekCachedImage(for: request),
-           !image.skipsDiskCache || (received == nil && !photo.ambiguous) { return image }
+           image.server?.origin == .worker || (received == nil && !photo.ambiguous) { return image }
         let image: ReviewImage
         if let data = received ?? disk?.remoteData(key: request.revision, prefix: prefix) {
             guard let pixels = Self.serverPixels(data, limit: size) else { return nil }
-            image = ReviewImage(image: pixels, source: .raster, serverRequest: request)
+            image = ReviewImage(image: pixels, source: .raster, server: (request, .worker))
             if received != nil { _ = disk?.remoteData(key: request.revision, prefix: prefix, storing: data) }
         } else {
             guard let pixels = localServerThumbnail(photo, namespace: namespace, prefix: prefix,
                                                     size: size, preferPrimary: preferPrimary) else { return nil }
-            image = ReviewImage(image: pixels, source: .raster, skipsDiskCache: true, serverRequest: request)
+            image = ReviewImage(image: pixels, source: .raster, server: (request, .reduction))
         }
-        if image.cost <= memoryLimit - reservedCost - diskWriteCost {
-            evictDecodedImages(toFit: image.cost)
-            memory.withLock { $0.insert(image, for: request) }
-        }
+        cacheDecoded(image, for: request)
         return image
     }
 
@@ -1644,20 +1720,22 @@ extension MediaPipeline {
     /// Use the worker's actual rendering, including any fallback it made.
     private func localServerThumbnail(_ photo: RemotePhoto, namespace: String, prefix: String,
                                       size: Int, preferPrimary: Bool) -> CGImage? {
-        guard size == 384 || size == 512, !photo.ambiguous,
+        guard ServerPreviewSize(rawValue: size)?.isThumbnail == true, !photo.ambiguous,
               !Task.isCancelled, memoryPressure == .normal, size * size * 4 <= memoryLimit - reservedCost - diskWriteCost
         else { return nil }
-        let sizes = [512, ReviewImageRequest.browsingFallbackPixels, ReviewImageRequest.maximumCameraPreviewPixels]
-        for larger in sizes where larger > size {
-            guard let source = serverRequest(photo, namespace: namespace, prefix: prefix, size: larger,
+        // Prefer any suitable decoded worker rendition to a disk lookup.
+        // Never resize a local reduction a second time.
+        var sources = [ReviewImageRequest]()
+        for larger in ServerPreviewSize.allCases where larger.rawValue > size {
+            guard let source = serverRequest(photo, namespace: namespace, prefix: prefix, size: larger.rawValue,
                                              preferPrimary: preferPrimary) else { continue }
-            // Always start from the server rendition. Never resize a local reduction again.
-            if let decoded = peekCachedImage(for: source), !decoded.skipsDiskCache {
+            if let decoded = peekCachedImage(for: source), decoded.server?.origin == .worker {
                 if let pixels = Self.reduce(decoded.image, to: size) { return pixels }
-            } else if let data = disk?.remoteData(key: source.revision, prefix: prefix),
-                      let pixels = Self.serverPixels(data, limit: larger, thumbnail: size) {
-                return pixels
-            }
+            } else if disk != nil { sources.append(source) }
+        }
+        for source in sources {
+            if let data = disk?.remoteData(key: source.revision, prefix: prefix),
+               let pixels = Self.serverPixels(data, limit: source.maximumPixelSize, thumbnail: size) { return pixels }
         }
         return nil
     }

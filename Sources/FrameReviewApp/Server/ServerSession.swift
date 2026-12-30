@@ -70,6 +70,8 @@ extension RemotePhoto {
 /// outstanding tile among the grid, filmstrip and Preview. Never queue a whole scroll.
 @MainActor
 final class ServerPreviewQueue {
+    static let thumbnailBatchSize = 4
+
     private struct Request {
         let token: UUID
         let row: RemotePhoto
@@ -81,7 +83,11 @@ final class ServerPreviewQueue {
         var checkCache: Bool
 
         var visibleThumbnail: Bool {
-            (priority == .visible || priority == .preview) && (size == 384 || size == 512)
+            (priority == .visible || priority == .preview) && ServerPreviewSize(rawValue: size)?.isThumbnail == true
+        }
+
+        func sameRendition(as other: Request) -> Bool {
+            size == other.size && preferPrimary == other.preferPrimary && row == other.row
         }
     }
     private var waiting: [Request] = []
@@ -114,7 +120,10 @@ final class ServerPreviewQueue {
                 if active.contains(where: { $0.size == size && $0.preferPrimary == preferPrimary && matches($0.row, row) }) {
                     active.append(request)
                 } else {
-                    request.checkCache = request.visibleThumbnail && inspectionMedia == nil
+                    // A new viewer can join a lookup already underway or share its miss.
+                    request.checkCache = request.visibleThumbnail && inspectionMedia == nil && !waiting.contains {
+                        $0.visibleThumbnail && !$0.checkCache && $0.sameRendition(as: request)
+                    }
                     waiting.append(request)
                     if !active.isEmpty { checkWaitingThumbnails() }
                     schedule()
@@ -154,16 +163,19 @@ final class ServerPreviewQueue {
             guard let self else { return }
             defer { if generation == token { local = nil } }
             while generation == token, let i = waiting.firstIndex(where: \.checkCache) {
-                waiting[i].checkCache = false
                 let request = waiting[i]
+                // Clear the group before awaiting. A larger reply can rearm it
+                // while the lookup is suspended, even if this viewer cancels.
+                for j in waiting.indices where waiting[j].checkCache && waiting[j].sameRendition(as: request) {
+                    waiting[j].checkCache = false
+                }
                 guard let image = await client.cachedThumbnail(request.row, size: request.size,
                                                                 preferPrimary: request.preferPrimary),
                       generation == token else { continue }
                 // Cancellation, a reset or the network scheduler may have taken the request.
                 for j in waiting.indices.reversed() {
                     let pending = waiting[j]
-                    if pending.size == request.size && pending.preferPrimary == request.preferPrimary &&
-                        pending.row == request.row {
+                    if pending.sameRendition(as: request) {
                         waiting.remove(at: j).reply.resume(returning: image)
                     }
                 }
@@ -191,10 +203,10 @@ final class ServerPreviewQueue {
             // The first useful tile should not wait for the entire screen.
             // Small following batches let Fit or a save take the next turn.
             var rows = [first.row]
-            if inspectionMedia == nil, first.size <= 512, !first.focused {
+            if inspectionMedia == nil, ServerPreviewSize(rawValue: first.size)?.isThumbnail == true, !first.focused {
                 for request in waiting where request.priority == first.priority && sameSource(request) {
                     if !rows.contains(where: { $0.id == request.row.id }) { rows.append(request.row) }
-                    if rows.count == 4 { break }
+                    if rows.count == Self.thumbnailBatchSize { break }
                 }
             }
             let requests = waiting
@@ -213,7 +225,7 @@ final class ServerPreviewQueue {
                     images = try await client.images(rows, size: first.size, preferPrimary: first.preferPrimary)
                 }
                 guard token == generation else { return }
-                if inspectionMedia == nil, first.size > 384 {
+                if inspectionMedia == nil, first.size > ServerPreviewSize.smallThumbnail.rawValue {
                     for i in waiting.indices {
                         let pending = waiting[i]
                         if pending.visibleThumbnail, pending.size < first.size,

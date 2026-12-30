@@ -68,7 +68,11 @@ final class PreviewLookahead {
     }
 
     private func drain(using media: MediaPipeline, lease: FolderLease) {
-        let workers = kind == .fit ? MediaPipeline.previewFitLookaheadWorkerLimit : 1
+        // Give the server queue one batch of neighbors to choose from.
+        let workers = switch kind {
+        case .thumbnail: lease.url.scheme == "slug" ? ServerPreviewQueue.thumbnailBatchSize : 1
+        case .fit: MediaPipeline.previewFitLookaheadWorkerLimit
+        }
         let priority: ReviewImagePriority = kind == .fit ? .previewFitLookahead : .previewLookahead
         while active.count < workers, !queued.isEmpty {
             let request = queued.removeFirst()
