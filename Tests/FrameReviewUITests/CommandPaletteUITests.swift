@@ -10,10 +10,186 @@ final class CommandPaletteUITests: XCTestCase {
         app.launch()
         let search = app.textFields["commandPaletteSearch"].firstMatch
         try await fixture.wait { search.isHittable }
+        XCTAssertFalse(app.sheets.firstMatch.exists)
         app.typeText("Log")
         try await fixture.wait { self.result("showLog", in: app).exists }
         app.typeKey("q", modifierFlags: .command)
         try await fixture.wait { app.state == .notRunning }
+    }
+
+    func testQuitFromFindCommandsInBothReviewWindows() async throws {
+        for preview in [false, true] {
+            let fixture = try ReviewUIFixture()
+            defer { fixture.stop() }
+            try await fixture.start(openPreview: preview)
+            let app = fixture.app
+            _ = try await openPalette(in: fixture)
+            app.typeText("Log")
+            try await fixture.wait { self.result("showLog", in: app).exists }
+            let window = preview ? fixture.preview : app.windows["review"]
+            XCTAssertTrue(window.textFields["commandPaletteSearch"].exists)
+            XCTAssertFalse(app.sheets.firstMatch.exists)
+            app.typeKey("q", modifierFlags: .command)
+            try await fixture.wait { app.state == .notRunning }
+        }
+    }
+
+    func testMenuQuitRemainsAvailableWhileSearching() async throws {
+        let fixture = try ReviewUIFixture()
+        defer { fixture.stop() }
+        try await fixture.start(openPreview: false)
+        let app = fixture.app
+        _ = try await openPalette(in: fixture)
+        app.typeText("Log")
+        try await fixture.wait { self.result("showLog", in: app).isSelected }
+        app.menuBars.menuBarItems["Slug:"].click()
+        let quit = app.menuItems["Quit Slug:"]
+        try await fixture.wait { quit.isEnabled }
+        quit.click()
+        try await fixture.wait { app.state == .notRunning }
+    }
+
+    func testQuitFromSearchStillAsksAboutPendingBatchEdits() async throws {
+        let fixture = try ReviewUIFixture()
+        defer { fixture.stop() }
+        try await fixture.start(openPreview: false)
+        let app = fixture.app
+        let review = app.windows["review"]
+        app.typeKey(.rightArrow, modifierFlags: .shift)
+        try await fixture.wait { fixture.gridPhoto(1).isSelected && fixture.gridPhoto(2).isSelected }
+        app.typeKey("i", modifierFlags: [])
+        let caption = review.textViews["selection-caption"]
+        try await fixture.wait { caption.isHittable }
+        caption.click()
+        app.typeText("Batch caption")
+        try await fixture.wait { review.buttons["Apply"].isEnabled }
+        let search = try await openPalette(in: fixture)
+        app.typeText("Log")
+        try await fixture.wait { search.value as? String == "Log" }
+        app.typeKey("q", modifierFlags: .command)
+        let decision = review.sheets.firstMatch
+        try await fixture.wait { !search.exists && decision.buttons["Apply to 2 Photos"].exists && decision.buttons["Discard"].exists }
+        XCTAssertFalse(app.windows["Log"].exists)
+        decision.buttons["Discard"].click()
+        try await fixture.wait { app.state == .notRunning }
+        for index in 1...2 { XCTAssertFalse(FileManager.default.fileExists(atPath: fixture.sidecar(for: index).path)) }
+    }
+
+    func testSearchTypingAndEscapeLeaveThePhotosAlone() async throws {
+        let fixture = try ReviewUIFixture()
+        defer { fixture.stop() }
+        try await fixture.start(openPreview: false)
+        let app = fixture.app
+        let first = fixture.gridPhoto(1)
+        let before = first.value as? String
+        let search = try await openPalette(in: fixture)
+        app.typeText("t5 r")
+        try await fixture.wait { search.value as? String == "t5 r" }
+        app.typeKey("a", modifierFlags: .command)
+        app.typeText("Log")
+        try await fixture.wait { search.value as? String == "Log" }
+        app.typeKey("z", modifierFlags: .command)
+        try await fixture.wait { search.value as? String != "Log" }
+        app.typeKey(.escape, modifierFlags: [])
+        try await fixture.wait { !search.exists }
+        XCTAssertEqual(first.value as? String, before)
+        XCTAssertTrue(first.isSelected)
+        XCTAssertFalse(fixture.gridPhoto(2).isSelected)
+        app.typeKey(.rightArrow, modifierFlags: [])
+        app.typeKey(.return, modifierFlags: [])
+        try await fixture.expectPhoto(2)
+    }
+
+    func testFirstOutsideClickFocusesPhotoAndKeepsSelection() async throws {
+        let fixture = try ReviewUIFixture()
+        defer { fixture.stop() }
+        try await fixture.start(openPreview: false)
+        let app = fixture.app
+        let first = fixture.gridPhoto(1)
+        let second = fixture.gridPhoto(2)
+        app.typeKey(.rightArrow, modifierFlags: .shift)
+        try await fixture.wait { first.isSelected && second.isSelected }
+        app.typeKey(.rightArrow, modifierFlags: [])
+        let search = try await openPalette(in: fixture)
+        app.typeText("Export Photos")
+        try await fixture.wait { self.result("exportPhotos", in: app).isSelected }
+        let panel = palette(in: app).frame
+        let target = try XCTUnwrap((4...32).first { index in
+            let tile = fixture.gridPhoto(index)
+            return tile.exists && !tile.frame.intersects(panel) && tile.isHittable
+        })
+        fixture.gridPhoto(target).click()
+        try await fixture.wait { !search.exists }
+        XCTAssertFalse(app.windows["export"].exists)
+        XCTAssertTrue(first.isSelected && second.isSelected)
+        XCTAssertFalse(fixture.gridPhoto(3).isSelected)
+        XCTAssertFalse(fixture.gridPhoto(target).isSelected)
+        app.typeKey(.return, modifierFlags: [])
+        try await fixture.expectPhoto(target)
+    }
+
+    func testFirstToolbarClickClosesSearchAndChangesTheFilterOnce() async throws {
+        let fixture = try ReviewUIFixture()
+        defer { fixture.stop() }
+        fixture.app.launchArguments += ["-NSToolbar Configuration frame-review.contact-sheet", "{}"]
+        try await fixture.start(openPreview: false)
+        let app = fixture.app
+        let untagged = app.windows["review"].toolbars.buttons["Show Untagged"].firstMatch
+        try await fixture.wait { untagged.isHittable && !untagged.isSelected }
+        let search = try await openPalette(in: fixture)
+        app.typeText("Log")
+        try await fixture.wait { self.result("showLog", in: app).exists }
+        untagged.click()
+        try await fixture.wait { !search.exists && untagged.isSelected }
+        XCTAssertFalse(app.windows["Log"].exists)
+        XCTAssertTrue(fixture.gridPhoto(1).isSelected)
+    }
+
+    func testDismissRestoresInsertionPointInCaption() async throws {
+        let fixture = try ReviewUIFixture()
+        defer { fixture.stop() }
+        try await fixture.start()
+        let app = fixture.app
+        app.typeKey("i", modifierFlags: [])
+        let caption = fixture.preview.textViews["Caption"]
+        try await fixture.wait { caption.exists && caption.debugDescription.contains("Keyboard Focused") }
+        app.typeText("AC")
+        app.typeKey(.leftArrow, modifierFlags: [])
+        let search = try await openPalette(in: fixture)
+        app.typeText("Log")
+        try await fixture.wait { search.value as? String == "Log" }
+        app.typeKey("k", modifierFlags: .command)
+        try await fixture.wait { !search.exists && caption.debugDescription.contains("Keyboard Focused") }
+        app.typeText("B")
+        try await fixture.wait { caption.value as? String == "ABC" }
+    }
+
+    func testSwitchingReviewWindowsDismissesSearchWithoutStealingFocus() async throws {
+        let fixture = try ReviewUIFixture()
+        defer { fixture.stop() }
+        try await fixture.start()
+        let app = fixture.app
+        let search = try await openPalette(in: fixture)
+        app.typeText("Log")
+        try await fixture.wait { search.value as? String == "Log" }
+        app.typeKey("`", modifierFlags: .command)
+        try await fixture.wait { !search.exists && fixture.preview.exists }
+        XCTAssertFalse(app.windows["Log"].exists)
+        _ = try await openPalette(in: fixture)
+        try await fixture.wait { app.windows["review"].textFields["commandPaletteSearch"].isHittable }
+        XCTAssertTrue(fixture.gridPhoto(1).isSelected)
+    }
+
+    func testChoosingAnotherCommandDismissesSearch() async throws {
+        let fixture = try ReviewUIFixture()
+        defer { fixture.stop() }
+        try await fixture.start(openPreview: false)
+        let app = fixture.app
+        let search = try await openPalette(in: fixture)
+        app.typeText("Preview")
+        app.typeKey("j", modifierFlags: .command)
+        try await fixture.wait { app.windows["Log"].exists && !search.exists }
+        XCTAssertFalse(fixture.preview.exists)
     }
 
     func testLaunchShowsOpenFolderAndIngestAndShortcutTogglesPalette() async throws {
@@ -184,12 +360,12 @@ final class CommandPaletteUITests: XCTestCase {
         let app = fixture.app
 
         let search = try await openPalette(in: fixture)
-        let sheet = app.sheets.firstMatch
-        try await fixture.wait { sheet.exists }
-        let initialHeight = sheet.frame.height
+        let panel = palette(in: app)
+        try await fixture.wait { panel.exists }
+        let initialHeight = panel.frame.height
         app.typeText("Loupe View")
         let preview = result("showPreview", in: app)
-        try await fixture.wait { preview.exists && sheet.frame.height < initialHeight - 50 }
+        try await fixture.wait { preview.exists && panel.frame.height < initialHeight - 50 }
         XCTAssertTrue(preview.label.contains("Preview"))
         XCTAssertFalse(preview.label.contains("Loupe View"))
         XCTAssertFalse(preview.label.contains("Window →"))
@@ -232,6 +408,10 @@ final class CommandPaletteUITests: XCTestCase {
         XCTAssertTrue(result("printKeyboardShortcuts", in: app).exists)
         XCTAssertFalse(result("moveToTrash", in: app).exists)
         capturePalette(in: app, named: "Contact Sheet Suggestions")
+        commands.click()
+        try await fixture.wait { !search.exists }
+        commands.click()
+        try await fixture.wait { search.isHittable }
         app.typeText("5 stars")
         let setter = result("rate5", in: app)
         let filter = result("filterRating5", in: app)
@@ -601,8 +781,12 @@ final class CommandPaletteUITests: XCTestCase {
         try await fixture.wait { !search.exists && first.exists && !second.exists }
     }
 
+    private func palette(in app: XCUIApplication) -> XCUIElement {
+        app.descendants(matching: .any).matching(identifier: "commandPalette").firstMatch
+    }
+
     private func capturePalette(in app: XCUIApplication, named name: String) {
-        let screenshot = XCTAttachment(screenshot: app.sheets.firstMatch.screenshot())
+        let screenshot = XCTAttachment(screenshot: palette(in: app).screenshot())
         screenshot.name = name
         screenshot.lifetime = .keepAlways
         add(screenshot)

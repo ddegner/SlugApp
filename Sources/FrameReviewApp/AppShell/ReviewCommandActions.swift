@@ -280,7 +280,7 @@ extension Workspace {
         ReviewUITestInputRecorder.record(event)
         #endif
         let owningWindow = role == .contactSheet ? contactSheetWindow : previewWindow
-        guard window === owningWindow, permitsReviewInteraction(in: window),
+        guard commandPalette?.window != role, window === owningWindow, permitsReviewInteraction(in: window),
               (window.firstResponder as? NSTextView)?.hasMarkedText() != true,
               batchEditor.window != role || batchEditor.tabNavigation.containsResponder(in: window),
               reviewShortcutSurfaces.acceptsMetadataTextShortcuts(in: role, owner: owner),
@@ -390,8 +390,11 @@ extension Workspace {
         guard !reviewInteractionBlocked else { return .unavailable }
         let window = surfaceMode.window
         if command == .findCommands {
-            guard commandPalette == nil else {
-                return .init(isEnabled: false, reason: "Find Commands is already open.") {}
+            if let commandPalette {
+                guard commandPalette.window == window else {
+                    return .init(isEnabled: false, reason: "Find Commands is already open.") {}
+                }
+                return action { self.dismissCommandPalette() }
             }
             guard let owner = windowRouter.keyWindow,
                   windowRouter.window(for: window) === owner, permitsReviewCommands(in: owner) else {

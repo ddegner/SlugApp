@@ -29,7 +29,7 @@ extension Workspace {
     }
 
     func usesWorkspaceHistory(_ direction: ReviewHistoryDirection, in window: NSWindow) -> Bool {
-        guard permitsReviewCommands(in: window) else { return false }
+        guard permitsReviewCommands(in: window), commandPalette == nil else { return false }
         guard window.firstResponder is NSText else { return true }
         if let serverReview { return !serverReview.dirty && metadataHistoryEditor(in: window) != nil }
         guard let (identity, editor) = metadataHistoryEditor(in: window), !editor.hasMarkedText() else { return false }
@@ -39,8 +39,7 @@ extension Workspace {
         return direction != .redo || nativeMetadataRedo[identity.window] != identity || editor.undoManager?.canRedo != true
     }
 
-    /// Find Commands is a sheet. Resolve the workspace step before the
-    /// sheet goes away and never substitute a newer step on dismissal.
+    /// A selected Undo result keeps the approved step across Command Bar dismissal.
     func workspaceHistoryAction(_ direction: ReviewHistoryDirection) -> ReviewCommandAction {
         guard let tab = activeTab else { return historyAction(direction) }
         return photoSource(for: tab)?.historyAction(direction) ?? .unavailable

@@ -840,6 +840,20 @@ struct SettingsView: View {
         }
         .frame(width: 660, height: workspace.settingsPane.height)
         .onExitCommand { dismiss() }
+        .background {
+            // A toolbar tab can keep focus outside the SwiftUI pane. Let the
+            // shortcut recorder and any attached sheet handle their own Escape.
+            WindowKeyHandler(isEnabled: workspace.settingsPane != .shortcuts, onKeyDown: { event in
+                guard ShortcutChord(event: event) == ShortcutChord(key: "escape"),
+                      let window = event.window, (window.firstResponder as? NSTextView)?.hasMarkedText() != true
+                else { return false }
+                if !event.isARepeat { window.performClose(nil) }
+                return true
+            })
+            .frame(width: 0, height: 0)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+        }
     }
 
     private var reviewSettings: some View {

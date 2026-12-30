@@ -29,6 +29,8 @@ Each square on the Contact Sheet represents **one photograph**. It can be a RAW 
 
 **Keyboard focus determines where my keystrokes go.** When I move into Caption, the field takes keyboard focus and the focused image stays the same. Return starts a new line. Escape leaves the current task first. On the Contact Sheet with nothing to close, it clears my selection and keeps my place.
 
+**I can look up a command and change my mind. My next action should work the first time.** The Command Bar takes keyboard focus while I search. I keep control of the window. If I click a photograph, Slug: follows that click. Only a decision about my work should require me to stop and answer.
+
 **Equivalent gestures produce the same result.** On the Contact Sheet and Light Table, a single click moves focus just like the arrow keys. The corners move and my selection stays exactly as I left it. Space and ⌘-click toggle selection. Return and a double-click open the photo for inspection.
 
 **Navigation and inspection preserve selection.** I can browse, zoom in or inspect a photograph outside the selected group. When I return, my selection is exactly as I left it, even if it was empty.

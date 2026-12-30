@@ -73,7 +73,9 @@ final class ReviewFocusCoordinator {
         if owns(photoNavigation?.control, responder: responder) { return navigationTarget }
         var view: NSView? = Self.owner(of: responder)
         while let current = view {
-            if current is NSOutlineView { return .folders }
+            // AppKit can pick a mounted but collapsed outline when opening Preview.
+            // Only the visible sidebar can own folder navigation.
+            if current is NSOutlineView { return current === availableFolders(in: window) ? .folders : nil }
             if current is GridSurface { return .grid }
             if current is FilenameFindTextField { return .find }
             view = current.superview

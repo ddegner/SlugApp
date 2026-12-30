@@ -301,7 +301,7 @@ private final class ReviewApplicationDelegate: NSObject, NSApplicationDelegate, 
         guard let workspace, workspace.presentReviewWindow != nil, !openingDocuments,
               !workspace.hasReviewModal, !workspace.isQuitting, !pendingDocuments.isEmpty else { return }
         shouldShowStartupCommandPalette = false
-        if workspace.commandPalette == .startup { workspace.commandPalette = nil }
+        workspace.commandPalette = nil
         let documents = pendingDocuments.removeFirst()
         if documents.groups.allSatisfy({ $0.photos.isEmpty }) {
             workspace.openDroppedFolders(documents.groups.compactMap(\.lease))
@@ -327,6 +327,7 @@ private final class ReviewApplicationDelegate: NSObject, NSApplicationDelegate, 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         if isWaitingToQuit { return .terminateLater }
         guard let workspace else { return .terminateNow }
+        workspace.commandPalette = nil
         if workspace.deferSelectionMetadataDeparture(resume: { [weak sender] in sender?.terminate(nil) }) {
             return .terminateCancel
         }

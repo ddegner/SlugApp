@@ -81,7 +81,20 @@ final class Workspace {
     @ObservationIgnored let windowRouter = WindowRouter()
     @ObservationIgnored var presentShortcutHelp: (() -> Void)?
     @ObservationIgnored var presentSettings: (() -> Void)?
-    var commandPalette: CommandPaletteRequest?
+    @ObservationIgnored private var commandPaletteFocus: CommandPaletteFocus?
+    var commandPalette: CommandPaletteRequest? {
+        didSet {
+            commandPaletteFocus = commandPalette.flatMap { CommandPaletteFocus(workspace: self, role: $0.window) }
+        }
+    }
+
+    func dismissCommandPalette() {
+        guard let request = commandPalette else { return }
+        let focus = commandPaletteFocus
+        commandPalette = nil
+        if let window = windowRouter.window(for: request.window) { focus?.restore(in: window) }
+    }
+
     let exports: ExportWorkflow
     @ObservationIgnored let operations: FileOperations?
     @ObservationIgnored let operationsError: String?
@@ -770,7 +783,7 @@ final class Workspace {
         }) { return }
         // Opening from the picker, Finder or a drop completes the welcome
         // prompt. Cancelling a picker or opening a background tab does not.
-        if commandPalette == .startup { commandPalette = nil }
+        commandPalette = nil
         // Remember the first folder last so it leads Recents. Keep sidebar roots in drop order.
         var visited = Set([first.url])
         let additional = leases.dropFirst().compactMap { lease -> FolderReference? in
@@ -1922,7 +1935,7 @@ final class Workspace {
 
     func permitsReviewShortcuts(in window: NSWindow, surfaceMode: ReviewMode) -> Bool {
         let owningWindow = windowRouter.window(for: surfaceMode.window)
-        return window === owningWindow && permitsReviewInteraction(in: window)
+        return commandPalette?.window != surfaceMode.window && window === owningWindow && permitsReviewInteraction(in: window)
             && !(window.firstResponder is NSTextView) && !(window.firstResponder is NSControl)
     }
 

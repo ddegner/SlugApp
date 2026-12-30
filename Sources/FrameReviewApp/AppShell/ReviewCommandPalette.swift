@@ -14,20 +14,48 @@ enum CommandPaletteRequest: Equatable {
     }
 }
 
+/// The field borrows the window's responder. A shared field editor must be
+/// restored through its original control, since search may reuse the editor.
+@MainActor
+final class CommandPaletteFocus {
+    private weak var view: NSView?
+    private weak var preview: PreviewSession?
+    private let selection: NSRange?
+
+    init?(workspace: Workspace, role: ReviewWindow) {
+        guard let window = workspace.windowRouter.window(for: role) else { return nil }
+        if role == .preview {
+            // The canvas and filmstrip share a hosting view. Preview tracks
+            // which of them should receive the next key.
+            let target = workspace.windowRouter.previewFocus.actualTarget(in: window)
+            if target == .canvas || target == .filmstrip || target == nil {
+                preview = workspace.previewSession
+            }
+        }
+        let responder = window.firstResponder as? NSView
+        let text = responder as? NSTextView
+        view = text?.isFieldEditor == true ? text?.delegate as? NSView : responder
+        selection = text?.selectedRange()
+    }
+
+    func restore(in window: NSWindow) {
+        guard window.isKeyWindow, window.attachedSheet == nil else { return }
+        if let preview {
+            preview.restoreFocus()
+            return
+        }
+        guard let view, view.window === window, !view.isHiddenOrHasHiddenAncestor,
+              window.makeFirstResponder(view) else { return }
+        guard let selection, let text = window.firstResponder as? NSTextView,
+              text === view || (text.isFieldEditor && text.delegate === view),
+              NSMaxRange(selection) <= (text.textStorage?.length ?? 0) else { return }
+        text.setSelectedRange(selection)
+    }
+}
+
 struct ReviewCommandPalettePresentation: ViewModifier {
     let workspace: Workspace
     let role: ReviewWindow
-    private enum PendingCommand {
-        case command(CommandSearch.Result, ReviewCommandContext?, ReviewCommandAction)
-        case quit
-    }
-    @State private var pendingCommand: PendingCommand?
-
-    private var isPresented: Binding<Bool> {
-        Binding(get: { workspace.commandPalette?.window == role }, set: { showing in
-            if !showing, workspace.commandPalette?.window == role { workspace.commandPalette = nil }
-        })
-    }
 
     func body(content: Content) -> some View {
         content
@@ -37,51 +65,15 @@ struct ReviewCommandPalettePresentation: ViewModifier {
                 MetadataFieldsLayoutSheet(workspace: workspace, location: workspace.selectionMetadataScope(in: surfaceMode) == nil ? .details : .batch)
                     .modifier(ReviewWindowSurface())
             }
-            .sheet(isPresented: isPresented, onDismiss: performPendingCommand) {
-                ReviewCommandPalette(workspace: workspace, role: role, atLaunch: workspace.commandPalette == .startup, quit: {
-                    pendingCommand = .quit
-                    workspace.commandPalette = nil
-                }) { command, action in
-                    let context = ReviewCommandContext(command.command, tab: workspace.activeTab, mode: surfaceMode)
-                    pendingCommand = .command(command, context, action)
-                    workspace.commandPalette = nil
+            .overlay(alignment: .top) {
+                if let request = workspace.commandPalette, request.window == role {
+                    ReviewCommandPalette(workspace: workspace, role: role, atLaunch: request == .startup)
+                        .padding(.top, 16)
                 }
-                .onGeometryChange(for: CGSize.self, of: { $0.size }) { size in
-                    // Keep the sheet fitted as results appear or disappear during typing.
-                    guard workspace.commandPalette?.window == role,
-                          let sheet = workspace.windowRouter.window(for: role)?.attachedSheet,
-                          sheet.contentRect(forFrameRect: sheet.frame).size != size else { return }
-                    sheet.setContentSize(size)
-                }
-                .modifier(ReviewWindowSurface())
-                .presentationSizing(.fitted)
-            }
-            .onReceive(NotificationCenter.default.publisher(for: NSWindow.didEndSheetNotification)) { notification in
-                guard notification.object as? NSWindow === workspace.windowRouter.window(for: role) else { return }
-                Task { @MainActor in performPendingCommand() }
             }
             .onDisappear {
                 if workspace.commandPalette?.window == role { workspace.commandPalette = nil }
-                pendingCommand = nil
             }
-    }
-
-    private func performPendingCommand() {
-        guard let request = pendingCommand, let window = workspace.windowRouter.window(for: role),
-              window.attachedSheet == nil else { return }
-        pendingCommand = nil
-        guard !workspace.isQuitting, window.isVisible else { return }
-        switch request {
-        case .quit:
-            // AppKit can enter a nested run loop for terminateLater. Leave the
-            // sheet's main-actor task first so the delegate can finish its work.
-            NSApp.perform(#selector(NSApplication.terminate(_:)), with: nil, afterDelay: 0)
-        case let .command(result, context, action):
-            guard context?.matches(workspace.activeTab, mode: surfaceMode) != false,
-                  workspace.permitsReviewCommands(in: window) else { return }
-            if result.choice == nil { workspace.recordCommandChoice(result.command) }
-            action.perform()
-        }
     }
 
     private var surfaceMode: ReviewMode {
@@ -115,11 +107,8 @@ private struct ReviewCommandPalette: View {
     let workspace: Workspace
     let role: ReviewWindow
     let atLaunch: Bool
-    let quit: () -> Void
-    let run: (CommandSearch.Result, ReviewCommandAction) -> Void
     @State private var destinations: [ExportDestination] = []
     @State private var options = CommandSearch.OptionIndex()
-    @Environment(\.dismiss) private var dismiss
     @FocusState private var searchFocused: Bool
     @Environment(\.reviewPalette) private var palette
     @State private var query = ""
@@ -137,7 +126,7 @@ private struct ReviewCommandPalette: View {
     }
 
     var body: some View {
-        Group {
+        VStack(spacing: 0) {
             switch detail {
             case .shortcut(let result):
                 PaletteShortcutEditor(result: result, library: workspace.shortcutLibrary) { detail = nil }
@@ -149,6 +138,21 @@ private struct ReviewCommandPalette: View {
         }
         .frame(width: 552)
         .fixedSize(horizontal: false, vertical: true)
+        .foregroundStyle(palette.primary)
+        .background {
+            RoundedRectangle(cornerRadius: 16)
+                .fill(Color(nsColor: palette.sheet))
+                .shadow(color: .black.opacity(0.22), radius: 14, y: 6)
+                .overlay { RoundedRectangle(cornerRadius: 16).strokeBorder(palette.edge) }
+        }
+        .background {
+            WindowKeyHandler(isEnabled: true, onKeyDown: handleKey, onDeactivate: leave,
+                             onClickOutside: outsideClick)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("commandPalette")
         .onAppear {
             guard prompt == nil else { return }
             destinations = (workspace.exports.draft?.destinations ?? .load(from: workspace.saved)).items
@@ -175,8 +179,7 @@ private struct ReviewCommandPalette: View {
 
     private var search: some View {
         let bindings = workspace.shortcutLibrary.activePreset.bindings
-        let closeChord = bindings[.findCommands]
-        let closeShortcut = closeChord?.displayLabel ?? "Esc"
+        let closeShortcut = bindings[.findCommands]?.displayLabel ?? "Esc"
         let matches = currentMatches
         let selected = matches.first { $0.rowID == selection } ?? matches.first
 
@@ -261,49 +264,70 @@ private struct ReviewCommandPalette: View {
                 }
             }
         }
-        .background {
-            WindowKeyHandler(isEnabled: true, onKeyDown: { event in
-                guard let chord = ShortcutChord(event: event) else { return false }
-                if atLaunch && chord == ShortcutChord(key: "q", modifiers: .command) {
-                    if !event.isARepeat { quit() }
-                    return true
-                }
-                if chord == closeChord {
-                    if !event.isARepeat { dismiss() }
-                    return true
-                }
-                guard !isComposing, chord.isUnmodified else { return false }
-                // The field editor can consume cancelOperation after returning from shortcut editing.
-                if chord.key == "escape" {
-                    dismiss()
-                    return true
-                }
-                let step: Int
-                switch chord.key {
-                case "upArrow": step = -1
-                case "downArrow": step = 1
-                default: return false
-                }
-                if matches.isEmpty {
-                    guard hasQuery else { return false }
-                    selectedHelp = step < 0 ? .feature : .bug
-                    return true
-                }
-                let index = matches.firstIndex { $0.rowID == selection } ?? 0
-                selection = matches[max(0, min(index + step, matches.count - 1))].rowID
-                return true
-            })
-            .frame(width: 0, height: 0)
-            .allowsHitTesting(false)
-            .accessibilityHidden(true)
-        }
         .onChange(of: query) {
             selection = nil
             selectedHelp = nil
         }
-        .defaultFocus($searchFocused, true)
-        .task { searchFocused = true }
+        .onAppear {
+            // The hosting window must have attached the field before it can take focus.
+            DispatchQueue.main.async {
+                guard workspace.commandPalette?.window == role, detail == nil,
+                      workspace.windowRouter.window(for: role)?.isKeyWindow == true else { return }
+                searchFocused = true
+            }
+        }
         .onExitCommand { if !isComposing { dismiss() } }
+    }
+
+    private func outsideClick(_ event: NSEvent) {
+        guard let window = event.window else { return }
+        let point = event.locationInWindow
+        if !window.contentLayoutRect.contains(point) {
+            // Leave title-bar drags and window resizing alone. The toolbar's
+            // Find Commands button already toggles search on mouse-up.
+            guard let item = window.toolbar?.visibleItems?.first(where: { item in
+                guard let view = item.view else { return false }
+                return view.bounds.contains(view.convert(point, from: nil))
+            }), item.itemIdentifier.rawValue != ReviewToolbarAction.findCommands.identifier(in: role) else { return }
+        }
+        leave()
+    }
+
+    private func leave() {
+        // A click or window switch owns the next focus change.
+        if workspace.commandPalette?.window == role { workspace.commandPalette = nil }
+    }
+
+    private func dismiss() {
+        if workspace.commandPalette?.window == role { workspace.dismissCommandPalette() }
+    }
+
+    private func handleKey(_ event: NSEvent) -> Bool {
+        guard detail == nil, workspace.commandPalette?.window == role,
+              let chord = ShortcutChord(event: event) else { return false }
+        if chord == workspace.shortcutLibrary.binding(for: .findCommands) {
+            if !event.isARepeat { dismiss() }
+            return true
+        }
+        guard !isComposing, chord.isUnmodified else { return false }
+        let step: Int
+        switch chord.key {
+        case "escape":
+            if !event.isARepeat { dismiss() }
+            return true
+        case "upArrow": step = -1
+        case "downArrow": step = 1
+        default: return false
+        }
+        let matches = currentMatches
+        if matches.isEmpty {
+            guard hasQuery else { return false }
+            selectedHelp = step < 0 ? .feature : .bug
+            return true
+        }
+        let index = matches.firstIndex { $0.rowID == selection } ?? 0
+        selection = matches[max(0, min(index + step, matches.count - 1))].rowID
+        return true
     }
 
     private func row(_ result: CommandSearch.Result, selected: Bool, chord: ShortcutChord?) -> some View {
@@ -429,7 +453,19 @@ private struct ReviewCommandPalette: View {
 
     private func invoke(_ result: CommandSearch.Result) {
         let action = workspace.paletteAction(result, surfaceMode: surfaceMode)
-        if action.isEnabled { run(result, action) }
+        guard action.isEnabled, workspace.commandPalette?.window == role,
+              let window = workspace.windowRouter.window(for: role) else { return }
+        let context = ReviewCommandContext(result.command, tab: workspace.activeTab, mode: surfaceMode)
+        dismiss()
+        // Finish the text field's submit event before another window takes focus.
+        // Keep the accepted action and its original targets across this handoff.
+        DispatchQueue.main.async {
+            guard !workspace.isQuitting, workspace.commandPalette == nil, window.isKeyWindow,
+                  workspace.permitsReviewCommands(in: window),
+                  context?.matches(workspace.activeTab, mode: surfaceMode) != false else { return }
+            if result.choice == nil { workspace.recordCommandChoice(result.command) }
+            action.perform()
+        }
     }
 }
 

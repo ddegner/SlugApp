@@ -268,6 +268,7 @@ struct ReviewCommands: Commands {
         if let event = NSApp?.currentEvent, event.type == .keyDown, event.isARepeat, !command.allowsRepeat { return }
         let action = commandAction(command)
         guard action.isEnabled else { return }
+        if command != .findCommands { workspace.dismissCommandPalette() }
         if NSApp?.currentEvent?.type != .keyDown { workspace.recordCommandChoice(command) }
         action.perform()
     }

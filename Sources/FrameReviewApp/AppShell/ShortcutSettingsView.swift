@@ -601,12 +601,14 @@ struct WindowKeyHandler: NSViewRepresentable {
     var isEnabled: Bool
     var onKeyDown: (NSEvent) -> Bool
     var onDeactivate: (() -> Void)? = nil
+    var onClickOutside: ((NSEvent) -> Void)? = nil
 
     func makeNSView(context: Context) -> MonitorView { MonitorView() }
 
     func updateNSView(_ view: MonitorView, context: Context) {
         view.onKeyDown = onKeyDown
         view.onDeactivate = onDeactivate
+        view.onClickOutside = onClickOutside
         view.isEnabled = isEnabled
     }
 
@@ -617,6 +619,7 @@ struct WindowKeyHandler: NSViewRepresentable {
     final class MonitorView: NSView {
         var onKeyDown: ((NSEvent) -> Bool)?
         var onDeactivate: (() -> Void)?
+        var onClickOutside: ((NSEvent) -> Void)?
         var isEnabled = false {
             didSet { updateMonitor() }
         }
@@ -634,11 +637,17 @@ struct WindowKeyHandler: NSViewRepresentable {
                 return
             }
             guard monitor == nil else { return }
-            monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            var events: NSEvent.EventTypeMask = .keyDown
+            if onClickOutside != nil { events.formUnion([.leftMouseDown, .rightMouseDown, .otherMouseDown]) }
+            monitor = NSEvent.addLocalMonitorForEvents(matching: events) { [weak self] event in
                 guard let self, let window = self.window, NSApp.keyWindow === window,
-                      (event.window ?? NSApp.keyWindow) === window, window.attachedSheet == nil,
-                      self.onKeyDown?(event) == true else { return event }
-                return nil
+                      (event.window ?? NSApp.keyWindow) === window, window.attachedSheet == nil else { return event }
+                if event.type == .keyDown { return self.onKeyDown?(event) == true ? nil : event }
+                // Observe the original press. Never consume or synthesize the click.
+                if !self.bounds.contains(self.convert(event.locationInWindow, from: nil)) {
+                    self.onClickOutside?(event)
+                }
+                return event
             }
             if monitor != nil {
                 NotificationCenter.default.addObserver(

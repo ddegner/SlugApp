@@ -4,6 +4,8 @@ See [Teach the app through Find Commands](design-reference.md#teach-the-app-thro
 
 Click **⌘** in the Contact Sheet or Preview toolbar, choose **Edit → Find Commands…**, or press **⌘K** in a built-in shortcut set. Press **⌘F** to find photos by filename. If you customized your toolbar, you can add **Find Commands** from Customize Toolbar.
 
+Find Commands stays inside the window as you move or resize it. Escape or the Find Commands shortcut closes search and puts the keyboard back where you were. Click a photo or another control to use it immediately. Switching windows or apps closes search, too. You can quit with **⌘Q** even while a result is highlighted.
+
 Start typing as soon as the palette opens. The gray text in the search field welcomes you on your first visit. Later it offers a question or tip for the current view. It disappears on the first keystroke and returns unchanged when you clear the field. Slug: remembers the welcome, each view’s place in the tip list and how many shortcut card suggestions remain on this Mac.
 
 Command tips use the name shown in the results and your current shortcut. With the default keys, one reads “Two landscapes? Compare Vertically (V)”. If you clear the shortcut, the tip keeps the name. Gesture tips cover actions such as pinching to zoom, dragging field names to reorder them and double-clicking the toolbar title to rename a file or folder.

@@ -770,9 +770,12 @@ struct ReviewWindowTests {
 
             workspace.commandPalette = .manual(.contactSheet)
             let openPalette = workspace.reviewCommandAction(.findCommands, surfaceMode: .grid)
-            #expect(!openPalette.isEnabled)
-            #expect(openPalette.disabledReason == "Find Commands is already open.")
-            workspace.commandPalette = nil
+            #expect(openPalette.isEnabled)
+            let otherWindow = workspace.reviewCommandAction(.findCommands, surfaceMode: .preview)
+            #expect(!otherWindow.isEnabled)
+            #expect(otherWindow.disabledReason == "Find Commands is already open.")
+            openPalette.perform()
+            #expect(workspace.commandPalette == nil)
 
             let preview = workspace.reviewCommandAction(.showPreview, surfaceMode: .grid)
             #expect(!preview.isEnabled)

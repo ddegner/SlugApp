@@ -50,6 +50,27 @@ struct ReviewFocusHardeningTests {
         _ = await quit.value
     }
 
+    @Test func searchReservesPhotoKeysBeforeTheFieldTakesFocus() throws {
+        _ = NSApplication.shared
+        let root = testTemporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let workspace = testWorkspace(supportDirectory: root)
+        let window = makeWindow()
+        defer { window.close() }
+        workspace.windowRouter.register(window, as: .contactSheet)
+        defer { workspace.windowRouter.register(nil, as: .contactSheet) }
+        let photo = PhotoFocusView()
+        window.contentView?.addSubview(photo)
+        try #require(window.makeFirstResponder(photo))
+        try #require(workspace.permitsReviewShortcuts(in: window, surfaceMode: .grid))
+        workspace.commandPalette = .manual(.contactSheet)
+        #expect(workspace.permitsReviewCommands(in: window))
+        #expect(!workspace.permitsReviewShortcuts(in: window, surfaceMode: .grid))
+        #expect(!workspace.usesWorkspaceHistory(.undo, in: window))
+        workspace.dismissCommandPalette()
+        #expect(workspace.permitsReviewShortcuts(in: window, surfaceMode: .grid))
+    }
+
     @Test func emptyFoldersAreSkippedDuringTabAndOpenFocus() throws {
         let window = makeWindow()
         defer { window.close() }
@@ -73,6 +94,14 @@ struct ReviewFocusHardeningTests {
 
         coordinator.focusFoldersOnOpen(in: window)
         #expect(window.firstResponder !== outline)
+        try #require(window.makeFirstResponder(outline))
+        #expect(coordinator.actualTarget(in: window) == nil)
+        folders.hasNavigableRows = true
+        #expect(coordinator.actualTarget(in: window) == .folders)
+        coordinator.folderNavigation = nil
+        #expect(coordinator.actualTarget(in: window) == nil)
+        coordinator.folderNavigation = folders
+        folders.hasNavigableRows = false
 
         try #require(window.makeFirstResponder(photo))
         #expect(coordinator.advanceField(backwards: true, in: window))
@@ -224,6 +253,9 @@ struct ReviewFocusHardeningTests {
                                                        in: window, role: .contactSheet, owner: owner))
         #expect(workspace.handleMetadataEditorShortcut(try event("C", key: 8, modifiers: [.command, .shift], in: window),
                                                        in: window, role: .contactSheet, owner: owner))
+        workspace.commandPalette = .manual(.contactSheet)
+        #expect(!workspace.handleMetadataEditorShortcut(try event("]", key: 30, modifiers: .command, in: window),
+                                                        in: window, role: .contactSheet, owner: owner))
         #expect(commands == [.saveAndNext, .copyMetadata])
     }
 
