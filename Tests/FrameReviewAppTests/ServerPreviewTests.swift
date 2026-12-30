@@ -99,7 +99,20 @@ extension ServerSessionTests {
             #expect(media.peekCachedImage(for: detail) == nil)
             #expect(await session.downloads.isEmpty)
             let expected = first == 2048 ? [2048] : [first, 2048]
-            #expect(await session.previews == expected)
+            if paired {
+                // Eye detection needs the primary crop after the developed Fit settles.
+                // Wait for it so this check also catches accidental cross-source reuse.
+                let primary = reviewRequest(photo, representation: .fit, pixels: 1536, pairedJPEG: false)
+                try await eventually {
+                    host.layoutSubtreeIfNeeded()
+                    return media.peekCachedImage(for: primary) != nil
+                }
+                #expect(media.peekCachedImage(for: primary)?.image !== viewer.image)
+            }
+            let transfers = await session.previews
+            let sources = await session.preferredPrimary
+            #expect(transfers == expected + (paired ? [2048] : []))
+            #expect(sources == Array(repeating: false, count: expected.count) + (paired ? [true] : []))
         }
     }
 
