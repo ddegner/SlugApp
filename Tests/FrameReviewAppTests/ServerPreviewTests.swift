@@ -25,14 +25,16 @@ extension ServerSessionTests {
         }
     }
 
-    @Test(arguments: [384, 512, 2048])
-    func remoteViewsShareTheFirstPixelsAndFinishAtTheirOwnSizes(first: Int) async throws {
+    @Test(arguments: [384, 512, 2048], [false, true])
+    func remoteViewsShareTheFirstPixelsAndFinishAtTheirOwnSizes(first: Int, paired: Bool) async throws {
         try await fixture { root, workspace, session, server in
             try portrait(at: root.appending(path: "A0.jpg"))
+            if paired { try Data("Unsupported RAW".utf8).write(to: root.appending(path: "A0.ARW")) }
             server.open([])
             try await eventually { !server.loading && server.connected }
             let tab = server.tab, media = workspace.media
             let photo = try #require(tab.focused)
+            try #require((photo.primary.kind == .raw) == paired && photo.raster != nil)
             await session.renderPreviews(using: media, withCache: true)
             workspace.defaults.set(false, forKey: "reviewPreviewShowsDetails")
             tab.mode = .preview

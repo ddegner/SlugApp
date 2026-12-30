@@ -1619,7 +1619,8 @@ extension MediaPipeline {
         let prefix = accountPrefix(namespace)
         guard let request = serverRequest(photo, namespace: namespace, prefix: prefix, size: size,
                                           preferPrimary: preferPrimary) else { return nil }
-        if let image = peekCachedImage(for: request), !image.skipsDiskCache || received == nil { return image }
+        if let image = peekCachedImage(for: request),
+           !image.skipsDiskCache || (received == nil && !photo.ambiguous) { return image }
         let image: ReviewImage
         if let data = received ?? disk?.remoteData(key: request.revision, prefix: prefix) {
             guard let pixels = Self.serverPixels(data, limit: size) else { return nil }
@@ -1638,11 +1639,12 @@ extension MediaPipeline {
     }
 
     /// The preview queue reaches here just before sending a batch. Only a
-    /// thumbnail can finish locally. Paired files can fall back to a different
-    /// member on the worker, so keep their normal source-specific requests.
+    /// thumbnail can finish locally. A known pair is one photo. The larger
+    /// preview must match both image revisions and the requested source.
+    /// Use the worker's actual rendering, including any fallback it made.
     private func localServerThumbnail(_ photo: RemotePhoto, namespace: String, prefix: String,
                                       size: Int, preferPrimary: Bool) -> CGImage? {
-        guard size == 384 || size == 512, !photo.ambiguous, photo.files.filter(\.kind.isImage).count == 1,
+        guard size == 384 || size == 512, !photo.ambiguous,
               !Task.isCancelled, memoryPressure == .normal, size * size * 4 <= memoryLimit - reservedCost - diskWriteCost
         else { return nil }
         let sizes = [512, ReviewImageRequest.browsingFallbackPixels, ReviewImageRequest.maximumCameraPreviewPixels]
