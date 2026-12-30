@@ -65,9 +65,11 @@ final class FolderBrowserState {
         }
     }
 
-    func takeRestorationLocation() -> FolderBrowserLocation? {
+    func takeRestorationLocation(reopen: Bool) -> FolderBrowserLocation? {
         guard restorationPending else { return nil }
         restorationPending = false
+        // Drop the in-memory reconnect target for a skipped folder. Keep the bookmark on disk.
+        if !reopen { lastLocation = nil }
         return lastLocation
     }
 

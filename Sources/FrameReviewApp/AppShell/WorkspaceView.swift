@@ -795,9 +795,9 @@ enum WorkspaceSettingsPane {
     var height: CGFloat {
         switch self {
         #if SLUG_GITHUB
-        case .review: 476
+        case .review: 516
         #else
-        case .review: 312
+        case .review: 352
         #endif
         case .metadata: 460
         case .locationData: 448
@@ -859,6 +859,8 @@ struct SettingsView: View {
     private var reviewSettings: some View {
         SettingsForm {
             Section("Browsing") {
+                Toggle(CommandOption.reopenLastFolder.title, isOn: $workspace.preferences.reopensLastFolderOnLaunch)
+                    .commandOption(.reopenLastFolder)
                 Toggle("Auto-advance after rating or tagging", isOn: $workspace.preferences.autoAdvance)
                     .commandOption(.advance)
                 Toggle(CommandOption.jpegPreview.title, isOn: $workspace.preferences.preferPairedJPEG)

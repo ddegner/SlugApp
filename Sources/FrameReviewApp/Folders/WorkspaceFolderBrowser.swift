@@ -234,7 +234,8 @@ extension Workspace {
     }
 
     func restoreFolderBrowserIfNeeded() {
-        guard let location = browser.takeRestorationLocation(), activeTab == nil else { return }
+        guard let location = browser.takeRestorationLocation(reopen: preferences.reopensLastFolderOnLaunch),
+              activeTab == nil else { return }
         requestFolderNavigation(location, origin: .restoration, history: .restore)
     }
 

@@ -27,6 +27,8 @@ struct CommandOption: Hashable, Sendable {
         path = [parent, section, title].compactMap { $0 }.joined(separator: " → ")
     }
 
+    static let reopenLastFolder = Self(.reviewSettings, "Reopen the last folder on launch", section: "Browsing",
+                                       aliases: "restore previous folder at startup")
     static let advance = Self(.reviewSettings, "Auto-advance after rating or tagging", aliases: "auto advance next pick")
     static let jpegPreview = Self(.reviewSettings, "Use paired JPEG or HIF for fit previews and thumbnails", aliases: "prefer jpg raw heif")
     static let inspector = Self(.reviewSettings, "Show Details in the Contact Sheet", aliases: "inspector sidebar")
@@ -87,7 +89,8 @@ struct CommandOption: Hashable, Sendable {
     static func creator(_ title: String) -> Self { Self(.setCreatorDetails, title) }
 
     static let all: [Self] = [
-        .advance, .jpegPreview, .inspector, .table, .card, .readOrder, .xmp, .developedImage, .raw, .autoLocation,
+        .reopenLastFolder, .advance, .jpegPreview, .inspector, .table, .card,
+        .readOrder, .xmp, .developedImage, .raw, .autoLocation,
         .cities, .geoKey, .online, .creatorFields, .shortcutSet, .shortcutSearch, .importSet, .exportSet,
         .incremental, .sources, .destinations, .ingestSlug, .ingestFolder, .ingestNames,
         .ingestSequence, .ingestTemplate, .copyParent, .copyName, .components, .openCopy, .filename,

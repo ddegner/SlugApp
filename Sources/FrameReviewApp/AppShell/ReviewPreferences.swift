@@ -19,6 +19,13 @@ struct ReviewPreferences: Codable, Equatable {
         set { lightTableLayout = newValue.rawValue }
     }
 
+    private var reopenLastFolder: Bool?
+
+    var reopensLastFolderOnLaunch: Bool {
+        get { reopenLastFolder == true }
+        set { reopenLastFolder = newValue }
+    }
+
     private var opensIngestOnMount: Bool?
 
     var opensIngestForMemoryCards: Bool {

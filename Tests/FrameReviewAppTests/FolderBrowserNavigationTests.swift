@@ -138,6 +138,39 @@ struct FolderBrowserNavigationTests {
         #expect(workspace.sidebarRoots.roots.map(\.path) == [initialFolder.path, latestFolder.path])
     }
 
+    @Test func launchKeepsTheLastFolderClosedByDefaultAndAvailableInTheSidebar() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let photos = try fixture.folder("Shoot", photos: ["First.JPG"])
+        let original = fixture.workspace()
+        defer { closeAll(original) }
+        original.addTab(FolderLease(photos))
+        await navigation(in: original)
+        let root = try #require(original.sidebarRoots.roots.first)
+        original.preferences.autoAdvance = false
+        original.savePreferences()
+
+        let reopened = fixture.workspace()
+        defer { closeAll(reopened) }
+        #expect(!reopened.preferences.autoAdvance)
+        #expect(!reopened.preferences.reopensLastFolderOnLaunch)
+        reopened.restoreFolderBrowserIfNeeded()
+        #expect(reopened.sidebarFolderTask == nil && reopened.browser.current == nil)
+        #expect(reopened.tabs.isEmpty && reopened.browser.error == nil)
+        #expect(reopened.sidebarRoots.roots == [root])
+        #expect(reopened.browser.lastLocation == nil)
+        #expect(FolderBrowserState(defaults: fixture.defaults).lastLocation?.reference.path == photos.path)
+
+        // Changing the preference only affects the next launch.
+        reopened.preferences.reopensLastFolderOnLaunch = true
+        reopened.restoreFolderBrowserIfNeeded()
+        #expect(reopened.sidebarFolderTask == nil && reopened.activeTab == nil)
+        reopened.openSidebarRoot(root)
+        await navigation(in: reopened)
+        #expect(reopened.activeTab?.captures.map(\.filename) == ["First.JPG"])
+        #expect(reopened.browser.backHistory.isEmpty)
+    }
+
     @Test func removedRootCanRestoreItsCurrentDescendantWithoutBeingRecreated() async throws {
         let fixture = try Fixture()
         defer { fixture.remove() }
@@ -162,6 +195,7 @@ struct FolderBrowserNavigationTests {
         defer { closeAll(restored) }
         #expect(restored.activeTab == nil)
         #expect(restored.sidebarRoots.roots.isEmpty)
+        restored.preferences.reopensLastFolderOnLaunch = true
         restored.restoreFolderBrowserIfNeeded()
         await navigation(in: restored)
         #expect(restored.activeTab?.lease.url.path == childFolder.path)
@@ -213,6 +247,8 @@ struct FolderBrowserNavigationTests {
         source.focus = second.id
         source.reference = third.id
         source.contactSheetViewportY = 245
+        original.preferences.reopensLastFolderOnLaunch = true
+        original.savePreferences()
         if let writes = original.flushReviewSessions() { await writes.value }
         if let writes = original.flushPendingSaves() { _ = await writes.value }
         let sessions = try JSONDecoder().decode([SavedReviewSession].self,

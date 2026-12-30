@@ -148,6 +148,7 @@ struct ExternalFolderRelocationTests {
 
         let restored = fixture.workspace()
         defer { close(restored) }
+        restored.preferences.reopensLastFolderOnLaunch = true
         restored.restoreFolderBrowserIfNeeded()
         await settle(restored)
         #expect(restored.browser.error == nil)

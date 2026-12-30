@@ -3,6 +3,43 @@ import XCTest
 
 @MainActor
 final class SettingsWindowUITests: XCTestCase {
+    func testReopenLastFolderAppliesOnlyOnTheNextLaunch() async throws {
+        let fixture = try ReviewUIFixture()
+        defer { fixture.stop() }
+        let app = fixture.app
+        app.launchEnvironment.removeValue(forKey: "FRAME_REVIEW_UI_SIDECAR")
+        app.launchEnvironment["SLUG_UI_RELAUNCH"] = "YES"
+        try await fixture.start(openPreview: false, selectFirstPhoto: false)
+
+        let row = app.groups.containing(NSPredicate(format: "value == %@", "Reopen the last folder on launch"))
+        let toggle = row.children(matching: .switch).firstMatch
+        let search = app.textFields["commandPaletteSearch"].firstMatch
+        let photo = fixture.gridPhoto(1)
+        for enable in [true, false] {
+            app.typeKey(",", modifierFlags: .command)
+            try await fixture.wait { toggle.isHittable }
+            XCTAssertEqual(toggle.value as? Int, enable ? 0 : 1)
+            toggle.click()
+            try await fixture.wait { toggle.value as? Int == (enable ? 1 : 0) }
+            app.typeKey("w", modifierFlags: .command)
+            try await fixture.wait { !toggle.exists && photo.exists }
+            app.typeKey("q", modifierFlags: .command)
+            try await fixture.wait { app.state == .notRunning }
+
+            if !enable { app.launchEnvironment.removeValue(forKey: "SLUG_UI_RELAUNCH") }
+            try fixture.launch()
+            try await fixture.wait { search.isHittable }
+            app.typeKey(.escape, modifierFlags: [])
+            try await fixture.wait { !search.exists }
+            if enable {
+                try await fixture.wait { photo.exists }
+            } else {
+                XCTAssertFalse(app.scrollViews["contact-sheet-scroll"].exists)
+                XCTAssertFalse(app.buttons["Reconnect Current Folder"].exists)
+            }
+        }
+    }
+
     func testEscapeDismissesTheFieldEditorBeforeSettings() async throws {
         let fixture = try ReviewUIFixture()
         defer { fixture.stop() }

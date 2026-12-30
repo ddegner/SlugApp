@@ -25,6 +25,7 @@ struct CommandSearchTests {
                                   bindings: ShortcutPreset.builtIns[0].bindings, options: options)
         }
         for (query, expected) in [("auto advance", CommandOption.advance), ("xmp sidecar", .xmp),
+                                  ("reopen last folder", .reopenLastFolder), ("startup", .reopenLastFolder),
                                   ("look up missing location data", .autoLocation), ("natural earth", .autoLocation),
                                   ("offline city data", .cities), ("overture maps", .cities), ("add country", .cities),
                                   ("geoapify", .online), ("look up missing cities online", .online),

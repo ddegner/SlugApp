@@ -108,8 +108,8 @@ struct FolderBrowserStateTests {
         #expect(restored.backHistory.isEmpty && restored.forwardHistory.isEmpty)
         #expect(restored.lastLocation == child)
         #expect(restored.lastLocation?.authorization?.bookmark == Data([1, 2, 3]))
-        let location = try #require(restored.takeRestorationLocation())
-        #expect(restored.takeRestorationLocation() == nil)
+        let location = try #require(restored.takeRestorationLocation(reopen: true))
+        #expect(restored.takeRestorationLocation(reopen: true) == nil)
         restored.commit(location, origin: .restoration, history: .restore)
         #expect(restored.current == child)
         #expect(SidebarRootStore(defaults: fixture.defaults).roots.isEmpty)
@@ -126,7 +126,7 @@ struct FolderBrowserStateTests {
         let browser = FolderBrowserState(defaults: fixture.defaults)
         browser.beginRequest(fixture.location("Another"))
         browser.cancelRequest()
-        #expect(browser.takeRestorationLocation() == nil)
+        #expect(browser.takeRestorationLocation(reopen: true) == nil)
         #expect(browser.lastLocation == saved)
     }
 
