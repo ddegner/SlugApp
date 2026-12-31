@@ -7,6 +7,23 @@ import UniformTypeIdentifiers
 @testable import FrameReviewMetadata
 
 struct HEIFCaptureMetadataTests {
+    @Test func sonyPreviewCorrectsOnlyTheUniqueCodedSizeInAPrivateHeader() throws {
+        let active = box("ispe", be(0) + be(1440) + be(1080))
+        let coded = box("ispe", be(0) + be(1472) + be(1088))
+        let small = box("ispe", be(0) + be(320) + be(240))
+        func header(_ properties: Data) -> Data {
+            box("meta", be(0) + box("iprp", box("ipco", properties)))
+        }
+        let original = header(small + active) + box("mdat", active)
+        let input = MetadataBuffer(bytes: original)
+        #expect(try HEIFCaptureMetadata.sonyPreviewHeader(in: input) == header(small + coded))
+        #expect(try input.read(0..<input.length) == original)
+        for other in [small, active + active, active + coded, coded] {
+            let sample = MetadataBuffer(bytes: header(other) + box("mdat", active))
+            #expect(try HEIFCaptureMetadata.sonyPreviewHeader(in: sample) == nil)
+        }
+    }
+
     @Test func pairedHIFReadsBothImagesAndSavesOneSharedSidecar() async throws {
         let directory = try temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }

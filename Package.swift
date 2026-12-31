@@ -71,6 +71,7 @@ package.targets += [
         .target(name: "CSlugPlatform", dependencies: ["CSlugBuild", .target(name: "CVips", condition: .when(platforms: [.linux]))],
                 linkerSettings: [.linkedLibrary("acl", .when(platforms: [.linux])),
                                  .linkedLibrary("crypto", .when(platforms: [.linux])),
+                                 .linkedLibrary("heif", .when(platforms: [.linux])),
                                  .linkedLibrary("raw", .when(platforms: [.linux]))]),
  ]
 #else

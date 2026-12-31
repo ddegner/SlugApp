@@ -91,7 +91,7 @@ public struct ReviewImageRequest: Hashable, Sendable {
             let small = ServerPreviewSize.smallThumbnail.rawValue
             return maximumPixelSize <= small ? small : ServerPreviewSize.largeThumbnail.rawValue
         }
-        if representation.isFit && maximumPixelSize <= Self.browsingFallbackPixels { return Self.browsingFallbackPixels }
+        if representation.isFit && decodePixelSize <= Self.browsingFallbackPixels { return Self.browsingFallbackPixels }
         return Self.maximumCameraPreviewPixels
     }
 

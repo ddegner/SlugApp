@@ -54,7 +54,11 @@ actor InProcessServer: ServerSession {
     var fieldBatches = [[String]]()
     private var reader: InProcessServer?
     func usePreviewReader(_ reader: InProcessServer) { self.reader = reader }
-    func previewReader(for folder: RemoteFolder, primaryWritable: Bool) async -> InProcessServer? { reader }
+    private(set) var readerAttempts = 0
+    func previewReader(path: [String], revision: String, primaryWritable: Bool) async -> InProcessServer? {
+        readerAttempts += 1
+        return reader
+    }
     private var previewFailure = false
     func failNextPreview() { previewFailure = true }
     var previews = [Int]()

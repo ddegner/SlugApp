@@ -105,6 +105,8 @@ On 0.3, reconnect the same volume at the same path. Its device number can change
 
 ## Security updates
 
+The Linux worker builds a checksum-pinned libheif from source with HEVC and AV1 decoding built in. Recheck the official release digest, native tests and Sony HIF color and rotation when updating it. Worker stdout carries private photo replies. Disable Podman log capture for that container while keeping its SSH pipes available.
+
 The [Linux workflow](../.github/workflows/slug-server-linux.yml) schedules both architectures for a rebuild every Monday. The maintainer can also start a rebuild immediately for a security fix. Review Swift base image digests, Ubuntu advisories, libvips, LibRaw, HEIF and other decoder updates weekly and whenever an advisory affects the image. Refresh both pinned bases as needed. Rebuild from fresh package indexes, qualify on both architectures, increment the patch and build for a compatible fix, sign, and publish the affected versions and remediation in the release notes. A CI artifact is unsigned until the maintainer signs it. Release instructions are in [development](development.md#publish-a-github-release).
 
 For a single-folder installation, check `status` regularly and after an advisory. Updates are explicit. Back up receipts and photos, keep the previous signed package or Linux archive and image, resolve unfinished jobs and disconnect every Mac. Verify the new download as above. For compatible patches run the installed command with the unpacked release path.

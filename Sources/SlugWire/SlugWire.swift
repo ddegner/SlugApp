@@ -41,7 +41,7 @@ public enum SlugWire {
         throw RemoteError("Slug \(app) and Slug Server \(server) are incompatible. \(action) to \(required).x.")
     }
     #if os(Linux)
-    public static let renderer = "fit-srgb-5"
+    public static let renderer = "fit-srgb-6"
     #else
     public static let renderer = "fit-srgb-3"
     #endif

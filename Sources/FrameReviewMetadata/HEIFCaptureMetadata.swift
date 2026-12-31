@@ -20,6 +20,41 @@ package enum HEIFCaptureMetadata {
         return data.subdata(in: start..<data.count)
     }
 
+    /// These Sony previews describe their active picture in ispe, omitting
+    /// the coded right and bottom padding. Present the true encoded dimensions
+    /// to libheif in a private prefix. Its strict bitstream check still applies.
+    package static func sonyPreviewHeader(in source: any RandomAccessByteSource) throws -> Data? {
+        let reader = BMFFCaptureReader(file: source)
+        let boxes = try reader.boxes(in: 0..<reader.length)
+        guard let meta = try unique("meta", in: boxes), meta.payload.count >= 4,
+              try prefix(4, of: meta, in: reader) == Data(repeating: 0, count: 4) else { return nil }
+        let children = try reader.boxes(in: (meta.payload.lowerBound + 4)..<meta.payload.upperBound)
+        guard let iprp = try unique("iprp", in: children),
+              let ipco = try unique("ipco", in: reader.boxes(in: iprp.payload)),
+              ipco.payload.upperBound <= 64 * 1024 else { return nil }
+        // Require one unambiguous property. The decoder independently follows
+        // only thumbnails attached to the selected primary.
+        func ispe(_ width: UInt32, _ height: UInt32) -> Data {
+            [0, width.bigEndian, height.bigEndian].withUnsafeBytes { Data($0) }
+        }
+        let active = ispe(1440, 1080)
+        let coded = ispe(1472, 1088)
+        var target: Range<UInt64>?
+        for box in try reader.boxes(in: ipco.payload) where box.type == BMFFCaptureReader.code("ispe") {
+            guard box.payload.count == active.count else { return nil }
+            let dimensions = try reader.read(box.payload)
+            if dimensions == coded { return nil }
+            if dimensions == active {
+                guard target == nil else { return nil }
+                target = box.payload
+            }
+        }
+        guard let target else { return nil }
+        var header = try reader.read(0..<ipco.payload.upperBound)
+        header.replaceSubrange(Int(target.lowerBound)..<Int(target.upperBound), with: coded)
+        return header
+    }
+
     package static func editorialPacket(
         in reader: BMFFCaptureReader, boxes: [BMFFCaptureReader.Box], stripsPacketTerminator: Bool = true,
         primaryDescriptionsOnly: Bool = true

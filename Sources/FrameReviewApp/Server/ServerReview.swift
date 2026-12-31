@@ -844,7 +844,7 @@ final class ServerReview {
         workspace.loadFocusedMetadata()
         requestFields(Array(tab.visible.prefix(12).map(\.id)))
         if entering && key != nil { workspace.reviewSessions.observeServer(self) }
-        previews.prepareReader(for: folder, primaryWritable: writable)
+        previews.offerReader(for: folder, primaryWritable: writable)
     }
 
     private func publish(_ value: RemoteFields, for key: String, onlyMarks: Bool = false) {

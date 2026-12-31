@@ -7,6 +7,8 @@ int slug_exchange(int dir, const char *stage, const char *target, int exists);
 int slug_copy_attributes(int file, int original);
 int slug_can_replace(int original);
 #ifdef __linux__
+int slug_hif_preview(int fd, int64_t length, const void *prefix, size_t prefix_length,
+                     int size, int quality, void **bytes, size_t *count);
 int slug_use_host_acl(int original);
 int slug_open_unnamed(int dir);
 int slug_link_unnamed(int dir, int file, const char *name);

@@ -667,6 +667,8 @@ struct MediaPipelineTests {
         }
         #expect([383, 384, 385, 512, 513].map { size(.thumbnail, $0) } == [384, 384, 512, 512, 512])
         #expect([384, 1279, 1280, 1281, 4096].map { size(.fit, $0) } == [1280, 1280, 1280, 2048, 2048])
+        #expect(size(.browsingFit, 2048) == 1280)
+        #expect(size(.fit, 2048) == 2048)
         #expect(size(.detail, 384) == 2048)
     }
 

@@ -1307,7 +1307,8 @@ final class GridController: NSViewController, NSCollectionViewDelegate {
             return (candidate.indexPath, distance, frame.minX)
         }.sorted { ($0.distance, $0.x) < ($1.distance, $1.x) }
         let pixels = thumbnailRendition().pixels
-        let limit = min(120, max(24, 6_000_000 / (pixels * pixels)))
+        let limit = tab.isRemote ? 2 * ServerPreviewQueue.thumbnailBatchSize
+            : min(120, max(24, 6_000_000 / (pixels * pixels)))
         prefetchThumbnails(at: queued.map(\.indexPath), limit: limit)
     }
 

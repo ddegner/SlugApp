@@ -388,6 +388,13 @@ extension ServerSessionTests {
         }
     }
 
+    @Test func remoteFitPreparesOnlyTheNearestPhotos() {
+        let remote = PreviewLookahead.fitWindow(remote: true)
+        #expect(remote.ahead == 3 && remote.behind == 1)
+        let local = PreviewLookahead.fitWindow(remote: false)
+        #expect(local.ahead == 36 && local.behind == 5)
+    }
+
     @Test func visibleMissPassesPredictedFitAndKeepsNearestThumbnailsFirst() async throws {
         try await fixture(count: 5) { _, workspace, session, server in
             let rows = try server.tab.visible.map { photo in try #require(server.rows[photo.id]) }
@@ -418,9 +425,9 @@ extension ServerSessionTests {
             let busy = Task { try await queue.image(rows[0], size: 2048, priority: .preview) }
             try await waitForPreview { await session.previews == [2048] }
             await session.holdCache(true)
-            let other = Task { try await queue.image(rows[1], size: 384, priority: .visible) }
-            try await waitForPreview { await session.cachePaused }
+            let other = Task { try await queue.image(rows[1], size: 384, priority: .previewLookahead) }
             let focus = Task { try await queue.image(rows[2], size: 384, priority: .visible, focused: true) }
+            try await waitForPreview { await session.cachePaused }
             let later = Task { try await queue.image(rows[3], size: 1280, priority: .previewFitLookahead) }
             await session.holdPreviews([])
             for task in [busy, focus, other, later] { #expect(try await task.value != nil) }
@@ -633,13 +640,29 @@ extension ServerSessionTests {
             await main.usePreviewReader(reader)
             let queue = ServerPreviewQueue(client: main)
             defer { queue.reset() }
-            queue.prepareReader(for: folder, primaryWritable: hello.writable)
+            queue.offerReader(for: folder, primaryWritable: hello.writable)
+            queue.startReader()
             try await waitForPreview {
                 if await reader.pings > 0 { return true }
                 queue.keepReaderAlive()
                 return false
             }
             try await test(queue, main, reader, folder.photos)
+        }
+    }
+
+    @Test func contactSheetAndPredictionsShareOneConnectionUntilVisibleFit() async throws {
+        try await fixture(count: 4) { _, workspace, session, server in
+            let rows = try server.tab.visible.map { photo in try #require(server.rows[photo.id]) }
+            await session.renderPreviews(using: workspace.media, withCache: true)
+            _ = await server.image(server.tab.visible[0].id, size: 512, priority: .visible)
+            _ = await server.image(server.tab.visible[1].id, size: 1280, priority: .previewFitLookahead)
+            #expect(await session.readerAttempts == 0)
+            _ = await server.image(server.tab.visible[2].id, size: 2048, priority: .preview)
+            try await waitForPreview { await session.readerAttempts == 1 }
+            _ = await server.image(server.tab.visible[3].id, size: 2048, priority: .preview)
+            #expect(await session.readerAttempts == 1)
+            #expect(await session.previewGroups.flatMap { $0 } == rows.map(\.id))
         }
     }
 

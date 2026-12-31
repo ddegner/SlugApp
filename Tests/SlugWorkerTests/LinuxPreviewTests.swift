@@ -15,6 +15,42 @@ extension SlugWorkerTests {
         return try CameraHeader.read(MetadataBuffer(bytes: data), suffix: "jpg")
     }
 
+    func testSonyHIFUsesTheLinkedPreviewWithoutAReadablePrimaryOrRAW() throws {
+        // A synthetic 10-bit HEVC color field with a Sony-style full-range
+        // bitstream, limited-range container, padded thumbnail and 90° rotation.
+        // Neither the primary payload nor the paired RAW contains usable pixels.
+        let hif = try XCTUnwrap(Data(base64Encoded: """
+            AAAAGGZ0eXBoZWl4AAAAAGhlaXhtaWYxAAAB6G1ldGEAAAAAAAAAIWhkbHIAAAAAAAAAAHBpY3QAAAAAAAAAAAAAAAAAAAAADnBp
+            dG0AAAAAAAEAAABNaWluZgAAAAAAAwAAABVpbmZlAgAAAAABAABodmMxAAAAABVpbmZlAgAAAAACAABodmMxAAAAABVpbmZlAgAA
+            AAADAABFeGlmAAAAAChpcmVmAAAAAAAAAA50aG1iAAIAAQABAAAADmNkc2MAAwABAAEAAAD+aXBycAAAANZpcGNvAAAACWlyb3QB
+            AAAAE2NvbHJuY2x4AAEADQAFAAAAABBwaXhpAAAAAAMKCgoAAAB6aHZjQwEECAAAAJ0IAAAAAHjwAPz++voAAA8DoAABABdAAQwB
+            //8ECAAAAwCdCAAAAwAAeJWYCaEAAQAuQgEBBAgAAAMAnQgAAAMAAHiwAuCAEQTZZWaSTK8BbgIaCggAAAMACAAAAwAIQKIAAQAH
+            RAHBcrRiQAAAABRpc3BlAAAAAAAAIQAAABjAAAAAFGlzcGUAAAAAAAAFoAAABDgAAAAgaXBtYQAAAAAAAAACAAEFBYQDAoEAAgUG
+            hAMCgQAAADppbG9jAAAAAEQAAAMAAQAAAAEAAAIIAAAABAACAAAAAQAAAgwAAAHXAAMAAAABAAAD4wAAADkAAAIcbWRhdAAAAAAA
+            AAHTKAGvCMImxecbaYXXXXXXWWWWgKR4xD/9Mt//rzYw5fmH3PRXKNIm5X/mOAEGBUhlAAADAAADAAADAAADAAADAAADACLgpPV8
+            cAIAC6CnAAADAAADAAADAAADAAADAAADAAASMJMC5C2AAAADAAADAAADAAADAAADAAADAAADAHFAhwAAAwAAAwAAAwAAAwAAAwAA
+            AwAAAwAAAwBFwAAAAwAAAwAAAwAAAwAAAwAAAwAAAwAAAwCdgAAAAwAAAwAAAwAAAwAAAwAAAwAAAwAAKOAAAAMAAAMAAAMAAAMA
+            AAMAAAMAAAMAAiIAAAMAAAMAAAMAAAMAAAMAAAMAAAMACsgAAAMAAAMAAAMAAAMAAAMAAAMAAAMAKGAAAAMAAAMAAAMAAAMAAAMA
+            AAMAAAMAR8AAAAMAAAMAAAMAAAMAAAMAAAMAAAMAf4AAAAMAAAMAAAMAAAMAAAMAAAMAAAMAyYAAAAMAAAMAAAMAAAMAAAMAAAMA
+            AAMBLwAAAwAAAwAAAwAAAwAAAwAAAwAAAwHTAAADAAADAAADAAADAAADAAADAAADAnoAAAMAAAMAAAMAAAMAAAMAAAMAAAMDjgAA
+            AwAAAwAAAwAAAwAAAwAAAwAABMwAAAAATU0AKgAAAAgAAgEPAAIAAAAFAAAAJgEQAAIAAAALAAAAKwAAAABTT05ZAElMQ0UtN1JN
+            NQA=
+            """, options: .ignoreUnknownCharacters))
+        let source = MetadataBuffer(bytes: hif)
+        XCTAssertEqual(try CameraHeader.read(source, suffix: "hif").model, "ILCE-7RM5")
+        try fixture { root, _, worker in
+            let url = root.appendingPathComponent("A.HIF")
+            try hif.write(to: url)
+            try Data("Unreadable".utf8).write(to: root.appendingPathComponent("A.ARW"))
+            for size in [384, 512, 1280] {
+                let image = try XCTUnwrap(rendition(worker, size: size))
+                XCTAssertEqual(image.width, 3 * size / 4)
+                XCTAssertEqual(image.height, size)
+            }
+            XCTAssertEqual(try Data(contentsOf: url), hif)
+        }
+    }
+
     func testUnrecognizedSonyUsesOnlyABoundedOrientedCameraJPEG() throws {
         guard let source = ProcessInfo.processInfo.environment["FRAME_REVIEW_TEST_SONY_ARW"] else {
             throw XCTSkip("Requires the pinned Sony ARW")

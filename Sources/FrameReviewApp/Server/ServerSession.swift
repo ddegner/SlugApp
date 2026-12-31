@@ -7,7 +7,7 @@ protocol ServerSession: Actor {
     func connect() async throws -> RemoteHello
     func disconnect() async
     func anotherVisit() async throws -> any ServerSession
-    func previewReader(for folder: RemoteFolder, primaryWritable: Bool) async -> Self?
+    func previewReader(path: [String], revision: String, primaryWritable: Bool) async -> Self?
     func releaseVisit() async
     func command(_ command: RemoteCommand) async throws -> RemoteReply
     func list(_ path: [String]) async throws -> RemoteFolder
@@ -20,7 +20,7 @@ protocol ServerSession: Actor {
 }
 
 extension ServerSession {
-    func previewReader(for folder: RemoteFolder, primaryWritable: Bool) async -> Self? { nil }
+    func previewReader(path: [String], revision: String, primaryWritable: Bool) async -> Self? { nil }
 
     func cachedPreview(_ photo: RemotePhoto, size: Int, preferPrimary: Bool) async -> ReviewImage? { nil }
 
@@ -94,16 +94,18 @@ final class ServerPreviewQueue {
         // A larger reply can supply the waiting tile while the next Fit travels.
         // Otherwise serve visible tiles before speculative Fit, even at startup.
         enum TransferOrder: Comparable {
-            case prefetch, reducing, predictedFit, visible, neighbor, preview
+            case prefetch, reducing, predictedFit, visible, neighbor, focus, preview
         }
 
         var transferOrder: TransferOrder {
             switch priority {
-            case .prefetch: .prefetch
-            case .visible: lookup == .largerReply ? .reducing : .visible
-            case .previewFitLookahead: .predictedFit
-            case .previewLookahead: .neighbor
-            case .preview: .preview
+            case .prefetch: return .prefetch
+            case .visible:
+                if lookup == .largerReply { return .reducing }
+                return focused ? .focus : .visible
+            case .previewFitLookahead: return .predictedFit
+            case .previewLookahead: return .neighbor
+            case .preview: return .preview
             }
         }
 
@@ -123,6 +125,7 @@ final class ServerPreviewQueue {
     private let primary: Lane
     private var thumbnails: Lane?
     private var lanes: [Lane] { if let thumbnails { [primary, thumbnails] } else { [primary] } }
+    private var readerOffer: (path: [String], revision: String, writable: Bool)?
     private var opening: Task<Void, Never>?
     private var waiting: [Request] = []
     private var local: Task<Void, Never>?
@@ -136,13 +139,20 @@ final class ServerPreviewQueue {
         inspectionMedia = media
     }
 
-    /// Never delay the first photo for a second login. Until it succeeds
-    /// (or if it fails), the original connection serves every size.
-    func prepareReader(for folder: RemoteFolder, primaryWritable: Bool) {
-        guard inspectionMedia == nil, opening == nil else { return }
+    /// Browsing the Contact Sheet alone costs one login. Remember only the
+    /// listing identity until a visible Fit needs to overlap thumbnail work.
+    func offerReader(for folder: RemoteFolder, primaryWritable: Bool) {
+        guard !folder.includesSubfolders, !folder.photos.isEmpty, opening == nil else { return }
+        readerOffer = (folder.path, folder.revision, primaryWritable)
+    }
+
+    func startReader() {
+        guard let offer = readerOffer else { return }
+        readerOffer = nil
         let token = generation
         opening = Task { [weak self, client = primary.client] in
-            guard let reader = await client.previewReader(for: folder, primaryWritable: primaryWritable) else { return }
+            guard let reader = await client.previewReader(path: offer.path, revision: offer.revision,
+                                                          primaryWritable: offer.writable) else { return }
             guard let self, generation == token, !Task.isCancelled else {
                 await reader.disconnect()
                 return
@@ -216,6 +226,7 @@ final class ServerPreviewQueue {
 
     func reset() {
         generation = UUID()
+        readerOffer = nil
         opening?.cancel()
         opening = nil
         local?.cancel()
@@ -275,8 +286,9 @@ final class ServerPreviewQueue {
                 if token == generation { lane.running = nil; schedule() }
             }
             guard let first = waiting.lazy.filter({ self.lane(for: $0) === lane }).max(by: {
-                $0.transferOrder == $1.transferOrder ? (!$0.focused && $1.focused) : $0.transferOrder < $1.transferOrder
+                $0.transferOrder < $1.transferOrder
             }) else { return }
+            if first.isVisible && !first.isThumbnail { startReader() }
             func sameSource(_ request: Request) -> Bool {
                 request.size == first.size && request.preferPrimary == first.preferPrimary
             }

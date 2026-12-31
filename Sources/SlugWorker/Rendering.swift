@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 import SlugWire
 import FrameReviewMetadata
 import CSlugPlatform
@@ -75,11 +76,41 @@ extension DirectoryReading {
         return (packet, legacy, byline)
     }
 
-    func preview(_ candidates: [RemoteFile], size rendition: ServerPreviewSize) -> Data? {
+    func preview(_ candidates: [RemoteFile], size rendition: ServerPreviewSize, heavy: borrowing Mutex<Void>) -> Data? {
         let size = rendition.rawValue
         let quality = rendition.isThumbnail ? 78 : 88
-        for file in candidates {
-            guard let input = try? contents(file, limit: SlugWire.maximumPreviewSourceBytes) else { continue }
+        for file in candidates where file.bytes > 0 && file.bytes <= SlugWire.maximumPreviewSourceBytes {
+            // Two small camera previews can run together. Keep full rasters
+            // and RAW development within the same single large-image budget.
+            #if os(Linux)
+            if file.suffix == "hif", let handle = try? openFile(file) {
+                let source = HeaderInput(file: handle, length: UInt64(file.bytes))
+                if let camera = try? CameraHeader.read(source, suffix: file.suffix),
+                   camera.make == "SONY", camera.model == "ILCE-7RM5" {
+                    func render(_ header: Data) -> Data? {
+                        let image = encodedPreview { output, count in
+                            header.withUnsafeBytes {
+                                slug_hif_preview(handle.fileDescriptor, file.bytes, $0.baseAddress, $0.count,
+                                                 Int32(size), Int32(quality), output, count)
+                            }
+                        }
+                        guard (try? info(file.name)?.revision) == file.revision else { return nil }
+                        return image
+                    }
+                    if rendition != .largeFit, let header = try? HEIFCaptureMetadata.sonyPreviewHeader(in: source),
+                       let image = render(header) { return image }
+                    if let image = heavy.withLock({ _ in render(Data()) }) { return image }
+                }
+            }
+            #endif
+            let smallJPEG = file.bytes <= 32 << 20 && MediaFileKind.isJPEGExtension(file.suffix)
+            let image = smallJPEG ? renderFile(file) : heavy.withLock { _ in renderFile(file) }
+            if let image { return image }
+        }
+        return nil
+
+        func renderFile(_ file: RemoteFile) -> Data? {
+            guard let input = try? contents(file, limit: SlugWire.maximumPreviewSourceBytes) else { return nil }
             #if os(macOS)
             // A camera's 160px EXIF thumbnail is insufficient for a raster Fit preview.
             let sourceOption = file.kind == .raster && !rendition.isThumbnail
@@ -97,29 +128,37 @@ extension DirectoryReading {
             guard let source = CGImageSourceCreateWithData(input as CFData, hint),
                   let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options),
                   let destination = CGImageDestinationCreateWithData(output, UTType.jpeg.identifier as CFString, 1, nil)
-            else { continue }
+            else { return nil }
             CGImageDestinationAddImage(destination, image,
                 [kCGImageDestinationLossyCompressionQuality: Double(quality) / 100] as CFDictionary)
             if CGImageDestinationFinalize(destination) { return output as Data }
             #else
             func render(_ range: Range<Int>, orientation: Int = 0) -> Data? {
-                var output: UnsafeMutableRawPointer?
-                var count = 0
-                let status = input.withUnsafeBytes { bytes in
-                    slug_preview(bytes.baseAddress?.advanced(by: range.lowerBound), range.count,
-                                 file.kind == .raw ? 1 : 0, Int32(orientation), Int32(size), Int32(quality), &output, &count)
+                encodedPreview { output, count in
+                    input.withUnsafeBytes { bytes in
+                        slug_preview(bytes.baseAddress?.advanced(by: range.lowerBound), range.count,
+                                     file.kind == .raw ? 1 : 0, Int32(orientation), Int32(size), Int32(quality), output, count)
+                    }
                 }
-                defer { if let output { slug_free(output) } }
-                guard status == 0, let output, (1...8 << 20).contains(count) else { return nil }
-                return Data(bytes: output, count: count)
             }
             if let image = render(input.indices) { return image }
             if file.suffix == "arw", let jpeg = SonyARWXMPLayout.cameraJPEG(in: input),
                let image = render(jpeg.range, orientation: jpeg.orientation) { return image }
             #endif
+            return nil
         }
-        return nil
     }
+
+    #if os(Linux)
+    private func encodedPreview(_ render: (UnsafeMutablePointer<UnsafeMutableRawPointer?>, UnsafeMutablePointer<Int>) -> Int32) -> Data? {
+        var output: UnsafeMutableRawPointer?
+        var count = 0
+        let status = render(&output, &count)
+        defer { if let output { slug_free(output) } }
+        guard status == 0, let output, (1...8 << 20).contains(count) else { return nil }
+        return Data(bytes: output, count: count)
+    }
+    #endif
 
     fileprivate func parsed(_ item: RemoteFile, bytes: Data) throws -> (XMPPacket, ImageXMPLayout?) {
         if item.kind == .xmp { return (try XMPPacket(bytes), nil) }

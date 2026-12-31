@@ -32,7 +32,7 @@ if [[ -x ./bin/slug-server ]]; then
   launcher=(./bin/slug-server --launch-podman)
   access=(--preserve-fds=1 --env SLUG_HOST_ACL=1)
 fi
-exec "${launcher[@]}" --remote=false run "${access[@]}" --rm -i --pull=never --network=none --read-only \
+exec "${launcher[@]}" --remote=false run "${access[@]}" --rm -i --log-driver=none --pull=never --network=none --read-only \
   --userns=keep-id --group-add keep-groups \
   --env "SLUG_SHARED_ARCHIVE=$shared" "${client[@]}" \
   --cap-drop ALL --security-opt no-new-privileges --user "$(id -u):$(id -g)" \

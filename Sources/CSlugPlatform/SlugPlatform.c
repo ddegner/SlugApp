@@ -21,6 +21,7 @@
 #include <openssl/evp.h>
 #include <vips/vips.h>
 #include <libraw/libraw.h>
+#include "SonyHIF.h"
 #endif
 
 
@@ -311,6 +312,16 @@ static void initialize_preview(void) {
     vips_cache_set_max(0);
     vips_concurrency_set(2);
     preview_ready = 1;
+}
+
+int slug_hif_preview(int fd, int64_t length, const void *prefix, size_t prefix_length,
+                     int size, int quality, void **bytes, size_t *count) {
+    if (pthread_once(&preview_once, initialize_preview) || !preview_ready) return -1;
+    VipsImage *image = slug_sony_hif(fd, length, size, prefix, prefix_length);
+    int result = image ? save_preview(image, 0, quality, bytes, count) : -1;
+    VIPS_UNREF(image);
+    vips_error_clear();
+    return result;
 }
 
 int slug_preview(const void *data, size_t length, int raw, int orientation, int size, int quality, void **bytes, size_t *count) {

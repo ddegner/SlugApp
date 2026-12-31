@@ -1177,7 +1177,7 @@ private struct PreviewPane: View {
             }
             .onChange(of: fitKey, initial: true) { _, key in
                 guard acceptsKeys else { return }
-                let distance = allowsBrowsingFit ? PreviewLookahead.fitDistance : 1
+                let distance = allowsBrowsingFit ? PreviewLookahead.fitWindow(remote: lease.url.scheme == "slug").ahead : 1
                 let work = key == nil ? nil : fitLookaheadTarget.flatMap {
                     neighborWork(current: $0, pairedJPEG: pairedJPEG, distance: distance)
                 }

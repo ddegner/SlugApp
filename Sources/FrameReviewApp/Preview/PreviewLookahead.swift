@@ -21,8 +21,11 @@ struct PreviewLookaheadWork: Equatable {
 @MainActor
 final class PreviewLookahead {
     static let thumbnailDistance = 3
-    static let fitDistance = 36
-    private static let fitReverseDistance = 5
+    // One small group in the travel direction and the step back. Local
+    // decoding keeps its deeper window without tying up an ordered SSH stream.
+    static func fitWindow(remote: Bool) -> (ahead: Int, behind: Int) {
+        remote ? (thumbnailDistance, 1) : (36, 5)
+    }
 
     enum Kind { case thumbnail, fit }
 
@@ -47,7 +50,8 @@ final class PreviewLookahead {
         let behind = preferForward ? work.backward : work.forward
         switch kind {
         case .fit:
-            queued = ahead + behind.prefix(Self.fitReverseDistance)
+            let window = Self.fitWindow(remote: lease.url.scheme == "slug")
+            queued = Array(ahead.prefix(window.ahead)) + behind.prefix(window.behind)
         case .thumbnail:
             queued = [ahead.first, behind.first].compactMap { $0 } + ahead.dropFirst() + behind.dropFirst()
         }

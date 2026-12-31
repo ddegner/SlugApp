@@ -293,18 +293,12 @@ public final class SlugWorker {
                       original.revision == revisions[row.id] else { return false }
                 return original.files.filter(\.kind.isImage) == row.files.filter(\.kind.isImage)
             }
-            // Decode two ordinary JPEG thumbnails together. Serialize large
-            // sources and RAW fallback, which may develop a full sensor plane.
             let heavy = Mutex(())
             return .previews(readBatch(photos, parallelism: 2) { photo, result in
                 guard let reader = try? result.get() else { return nil }
                 var images = photo.files.filter(\.kind.isImage)
                 if preferPrimary != true { images.sort { $0.kind == .raster && $1.kind == .raw } }
-                if let first = images.first, first.bytes <= 32 << 20, MediaFileKind.isJPEGExtension(first.suffix) {
-                    if let jpeg = reader.preview([first], size: rendition) { return jpeg }
-                    images.removeFirst()
-                }
-                return heavy.withLock { _ in reader.preview(images, size: rendition) }
+                return reader.preview(images, size: rendition, heavy: heavy)
             })
         case .copyParent(let path, let retaining):
             guard journal.writable else { throw RemoteError("This session is read-only.") }
