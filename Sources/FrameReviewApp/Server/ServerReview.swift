@@ -844,6 +844,7 @@ final class ServerReview {
         workspace.loadFocusedMetadata()
         requestFields(Array(tab.visible.prefix(12).map(\.id)))
         if entering && key != nil { workspace.reviewSessions.observeServer(self) }
+        previews.prepareReader(for: folder, primaryWritable: writable)
     }
 
     private func publish(_ value: RemoteFields, for key: String, onlyMarks: Bool = false) {
@@ -1702,6 +1703,7 @@ final class ServerReview {
     private func followFolderChange(_ effect: RemoteFolderEffect, job: UUID, listing: RemoteFolder) throws {
         guard let rootID, let workspace else { throw RemoteError("Reopen this server folder.") }
         try workspace.serverFolders.follow(effect, job: job, peer: peerID, root: rootID)
+        if effect.opened != path { previews.reset() }
         if let source = effect.source {
             for (old, names) in folders.filter({ $0.key.starts(with: source) }) {
                 folders[old] = nil
@@ -1964,6 +1966,7 @@ extension ServerReview {
                 do { try await Task.sleep(for: .seconds(3)) } catch { return }
                 guard let self, self.generation == generation, connected, workspace != nil else { return }
                 await checkFolder()
+                previews.keepReaderAlive()
             }
         }
     }

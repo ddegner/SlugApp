@@ -52,6 +52,11 @@ actor InProcessServer: ServerSession {
     }
     var reads = [String]()
     var fieldBatches = [[String]]()
+    private var reader: InProcessServer?
+    func usePreviewReader(_ reader: InProcessServer) { self.reader = reader }
+    func previewReader(for folder: RemoteFolder, primaryWritable: Bool) async -> InProcessServer? { reader }
+    private var previewFailure = false
+    func failNextPreview() { previewFailure = true }
     var previews = [Int]()
     private var heldPreviewSizes = Set<Int>()
     private var omittedPreviewID: String?
@@ -234,6 +239,7 @@ actor InProcessServer: ServerSession {
         previews.append(size)
         previewGroups.append(missing.map(\.id))
         preferredPrimary.append(preferPrimary)
+        if previewFailure { previewFailure = false; throw RemoteError("Lost preview connection") }
         if heldPreviewSizes.contains(size) {
             let deadline = ContinuousClock.now + .seconds(10)
             while heldPreviewSizes.contains(size), ContinuousClock.now < deadline {

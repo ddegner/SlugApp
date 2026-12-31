@@ -510,6 +510,119 @@ extension ServerSessionTests {
         try #require(await ready())
     }
 
+    private func withPreviewReader(
+        _ test: (ServerPreviewQueue, InProcessServer, InProcessServer, [RemotePhoto]) async throws -> Void
+    ) async throws {
+        try await withServerFolders(count: 6) { root, state in
+            try portrait(at: root.appending(path: "A0.jpg"))
+            let media = testWorkspace().media
+            let main = try InProcessServer(root: root, state: state)
+            let reader = try InProcessServer(root: root, state: state)
+            let hello = try await main.connect()
+            let folder = try await main.list([])
+            _ = try await reader.connect()
+            guard case .unchanged = try await reader.command(.list(path: [], known: folder.revision)) else {
+                Issue.record("The two workers did not agree on the folder.")
+                return
+            }
+            await main.renderPreviews(using: media, withCache: true)
+            await reader.renderPreviews(using: media, withCache: true)
+            await main.usePreviewReader(reader)
+            let queue = ServerPreviewQueue(client: main)
+            defer { queue.reset() }
+            queue.prepareReader(for: folder, primaryWritable: hello.writable)
+            try await waitForPreview {
+                if await reader.pings > 0 { return true }
+                queue.keepReaderAlive()
+                return false
+            }
+            try await test(queue, main, reader, folder.photos)
+        }
+    }
+
+    @Test func parallelPreviewsShareFitWhileTheThumbnailConnectionIsBusy() async throws {
+        try await withPreviewReader { queue, main, reader, rows in
+            await reader.holdPreviews([384])
+            await main.holdPreviews([2048])
+            let neighbor = Task { try await queue.image(rows[1], size: 384, priority: .visible) }
+            try await waitForPreview { await reader.previews == [384] }
+            let fit = Task { try await queue.image(rows[0], size: 2048, priority: .preview) }
+            try await waitForPreview { await main.previews == [2048] }
+            let tile = Task { try await queue.image(rows[0], size: 512, priority: .visible, focused: true) }
+            try await waitForPreview { await main.cacheChecks > 0 }
+            await main.holdPreviews([])
+            #expect(try await fit.value?.pixelHeight == 2048)
+            #expect(try await tile.value?.pixelHeight == 512)
+            #expect(await main.previews == [2048])
+            #expect(await reader.previews == [384])
+            await reader.holdPreviews([])
+            #expect(try await neighbor.value != nil)
+        }
+    }
+
+    @Test func parallelPreviewsKeepFocusFirstAndRetryOnlyMissingRows() async throws {
+        try await withPreviewReader { queue, main, reader, rows in
+            await reader.holdPreviews([512])
+            let lead = Task { try await queue.image(rows[0], size: 512, priority: .visible) }
+            try await waitForPreview { await reader.previews == [512] }
+            await reader.omitPreview(rows[2].id)
+            let waiting = rows.dropFirst().map { row in
+                Task { try await queue.image(row, size: 384, priority: .visible, focused: row.id == rows[5].id) }
+            }
+            try await waitForPreview { await main.cacheChecks >= 5 }
+            await reader.holdPreviews([])
+            #expect(try await lead.value != nil)
+            for work in waiting { #expect(try await work.value != nil) }
+            let groups = await reader.previewGroups
+            try #require(groups.count == 3)
+            #expect(groups[1] == [rows[5].id])
+            #expect(Set(groups[2]) == Set(rows[1...4].map(\.id)))
+            #expect(await main.previewGroups == [[rows[2].id]])
+            try await waitForPreview { await reader.disconnects == 1 }
+            #expect(await main.disconnects == 0)
+        }
+    }
+
+    @Test func parallelPreviewsSurviveAReaderErrorWithoutRepeatingTheFit() async throws {
+        try await withPreviewReader { queue, main, reader, rows in
+            await main.holdPreviews([1280])
+            let fit = Task { try await queue.image(rows[0], size: 1280, priority: .preview) }
+            try await waitForPreview { await main.previews == [1280] }
+            await reader.failNextPreview()
+            let tile = Task { try await queue.image(rows[1], size: 384, priority: .visible) }
+            try await waitForPreview { await reader.disconnects == 1 }
+            await main.holdPreviews([])
+            #expect(try await fit.value != nil)
+            #expect(try await tile.value != nil)
+            #expect(await main.previews == [1280, 384])
+            #expect(await reader.previews == [384])
+            #expect(await main.disconnects == 0)
+        }
+    }
+
+    @Test func parallelPreviewsCancelIndependentlyAndResetBothConnections() async throws {
+        try await withPreviewReader { queue, main, reader, rows in
+            await main.holdPreviews([2048])
+            await reader.holdPreviews([384])
+            let fit = Task { try await queue.image(rows[0], size: 2048, priority: .preview) }
+            let tile = Task { try await queue.image(rows[1], size: 384, priority: .visible) }
+            try await waitForPreview { await main.previews == [2048] }
+            try await waitForPreview { await reader.previews == [384] }
+            tile.cancel()
+            await #expect(throws: CancellationError.self) { try await tile.value }
+            let next = Task { try await queue.image(rows[2], size: 384, priority: .visible) }
+            try await waitForPreview { await reader.previews == [384, 384] }
+            #expect(await main.previews == [2048])
+            queue.reset()
+            await #expect(throws: CancellationError.self) { try await next.value }
+            await #expect(throws: CancellationError.self) { try await fit.value }
+            try await waitForPreview { await reader.disconnects == 1 }
+            #expect(try await queue.image(rows[3], size: 512, priority: .visible) != nil)
+            #expect(await main.previews == [2048, 512])
+            #expect(await main.disconnects == 0)
+        }
+    }
+
     @Test func remoteLookaheadBatchesNeighborsAndYieldsToNewFocus() async throws {
         try await fixture(count: 7) { _, workspace, session, server in
             let tab = server.tab, media = workspace.media

@@ -7,6 +7,7 @@ protocol ServerSession: Actor {
     func connect() async throws -> RemoteHello
     func disconnect() async
     func anotherVisit() async throws -> any ServerSession
+    func previewReader(for folder: RemoteFolder, primaryWritable: Bool) async -> Self?
     func releaseVisit() async
     func command(_ command: RemoteCommand) async throws -> RemoteReply
     func list(_ path: [String]) async throws -> RemoteFolder
@@ -19,6 +20,8 @@ protocol ServerSession: Actor {
 }
 
 extension ServerSession {
+    func previewReader(for folder: RemoteFolder, primaryWritable: Bool) async -> Self? { nil }
+
     func cachedThumbnail(_ photo: RemotePhoto, size: Int, preferPrimary: Bool) async -> ReviewImage? { nil }
 
     /// Match the worker's receipt to the requested photo before advancing
@@ -66,8 +69,8 @@ extension RemotePhoto {
     }
 }
 
-/// One request at a time on the ordered channel. Preserve priority and share an
-/// outstanding tile among the grid, filmstrip and Preview. Never queue a whole scroll.
+/// One priority queue and cache for the grid, filmstrip and Preview. Each
+/// ordered connection takes just one request at a time.
 @MainActor
 final class ServerPreviewQueue {
     static let thumbnailBatchSize = 4
@@ -82,27 +85,69 @@ final class ServerPreviewQueue {
         let reply: CheckedContinuation<ReviewImage?, Error>
         var checkCache: Bool
 
-        var visibleThumbnail: Bool {
-            (priority == .visible || priority == .preview) && ServerPreviewSize(rawValue: size)?.isThumbnail == true
-        }
+        var isThumbnail: Bool { ServerPreviewSize(rawValue: size)?.isThumbnail == true }
+
+        var visibleThumbnail: Bool { isThumbnail && (priority == .visible || priority == .preview) }
 
         func sameRendition(as other: Request) -> Bool {
             size == other.size && preferPrimary == other.preferPrimary && row == other.row
         }
     }
+
+    private final class Lane {
+        let client: any ServerSession
+        var active: [Request] = []
+        var running: Task<Void, Never>?
+
+        init(_ client: any ServerSession) { self.client = client }
+    }
+
+    private let primary: Lane
+    private var thumbnails: Lane?
+    private var lanes: [Lane] { if let thumbnails { [primary, thumbnails] } else { [primary] } }
+    private var opening: Task<Void, Never>?
     private var waiting: [Request] = []
-    private var active: [Request] = []
-    private var running: Task<Void, Never>?
     private var local: Task<Void, Never>?
     private var generation = UUID()
-    private let client: any ServerSession
     private let inspectionMedia: MediaPipeline?
 
     /// A distinct queue shares in-flight original reads across the two panes.
     /// Small previews can still run between the chunks of a large image.
     init(client: any ServerSession, inspectingWith media: MediaPipeline? = nil) {
-        self.client = client
+        primary = Lane(client)
         inspectionMedia = media
+    }
+
+    /// Never delay the first photo for a second login. Until it succeeds
+    /// (or if it fails), the original connection serves every size.
+    func prepareReader(for folder: RemoteFolder, primaryWritable: Bool) {
+        guard inspectionMedia == nil, opening == nil else { return }
+        let token = generation
+        opening = Task { [weak self, client = primary.client] in
+            guard let reader = await client.previewReader(for: folder, primaryWritable: primaryWritable) else { return }
+            guard let self, generation == token, !Task.isCancelled else {
+                await reader.disconnect()
+                return
+            }
+            thumbnails = Lane(reader)
+            schedule()
+        }
+    }
+
+    func keepReaderAlive() {
+        guard let thumbnails, thumbnails.running == nil else { return }
+        thumbnails.running = Task { [weak self] in
+            let reply = try? await thumbnails.client.command(.ping)
+            guard let self, self.thumbnails === thumbnails else { return }
+            thumbnails.running = nil
+            if reply == nil { closeReader() }
+            schedule()
+        }
+    }
+
+    private func lane(for request: Request) -> Lane {
+        if let thumbnails, request.isThumbnail { return thumbnails }
+        return primary
     }
 
     private func matches(_ lhs: RemotePhoto, _ rhs: RemotePhoto) -> Bool {
@@ -117,15 +162,17 @@ final class ServerPreviewQueue {
             return try await withCheckedThrowingContinuation { continuation in
                 var request = Request(token: token, row: row, size: size, preferPrimary: preferPrimary,
                                       focused: focused, priority: priority, reply: continuation, checkCache: false)
-                if active.contains(where: { $0.size == size && $0.preferPrimary == preferPrimary && matches($0.row, row) }) {
-                    active.append(request)
+                if let lane = lanes.first(where: { lane in
+                    lane.active.contains { $0.size == size && $0.preferPrimary == preferPrimary && matches($0.row, row) }
+                }) {
+                    lane.active.append(request)
                 } else {
                     // A new viewer can join a lookup already underway or share its miss.
                     request.checkCache = request.visibleThumbnail && inspectionMedia == nil && !waiting.contains {
                         $0.visibleThumbnail && !$0.checkCache && $0.sameRendition(as: request)
                     }
                     waiting.append(request)
-                    if !active.isEmpty { checkWaitingThumbnails() }
+                    if lanes.contains(where: { !$0.active.isEmpty }) { checkWaitingThumbnails() }
                     schedule()
                 }
             }
@@ -137,21 +184,31 @@ final class ServerPreviewQueue {
     private func cancel(_ token: UUID) {
         if let index = waiting.firstIndex(where: { $0.token == token }) {
             waiting.remove(at: index).reply.resume(throwing: CancellationError())
-        } else if let index = active.firstIndex(where: { $0.token == token }) {
-            active.remove(at: index).reply.resume(throwing: CancellationError())
-            if active.isEmpty { running?.cancel() }
+            return
+        }
+        for lane in lanes {
+            guard let index = lane.active.firstIndex(where: { $0.token == token }) else { continue }
+            lane.active.remove(at: index).reply.resume(throwing: CancellationError())
+            if lane.active.isEmpty { lane.running?.cancel() }
+            return
         }
     }
 
     func reset() {
         generation = UUID()
-        running?.cancel()
-        running = nil
+        opening?.cancel()
+        opening = nil
         local?.cancel()
         local = nil
-        for request in waiting + active { request.reply.resume(throwing: CancellationError()) }
+        for lane in lanes {
+            lane.running?.cancel()
+            lane.running = nil
+            for request in lane.active { request.reply.resume(throwing: CancellationError()) }
+            lane.active.removeAll()
+        }
+        closeReader()
+        for request in waiting { request.reply.resume(throwing: CancellationError()) }
         waiting.removeAll()
-        active.removeAll()
     }
 
     /// Keep each request in its original place until the cache actually supplies it.
@@ -169,8 +226,8 @@ final class ServerPreviewQueue {
                 for j in waiting.indices where waiting[j].checkCache && waiting[j].sameRendition(as: request) {
                     waiting[j].checkCache = false
                 }
-                guard let image = await client.cachedThumbnail(request.row, size: request.size,
-                                                                preferPrimary: request.preferPrimary),
+                guard let image = await primary.client.cachedThumbnail(request.row, size: request.size,
+                                                                        preferPrimary: request.preferPrimary),
                       generation == token else { continue }
                 // Cancellation, a reset or the network scheduler may have taken the request.
                 for j in waiting.indices.reversed() {
@@ -184,15 +241,20 @@ final class ServerPreviewQueue {
     }
 
     private func schedule() {
-        guard running == nil, !waiting.isEmpty else { return }
+        for lane in lanes where lane.running == nil && waiting.contains(where: { self.lane(for: $0) === lane }) {
+            start(lane)
+        }
+    }
+
+    private func start(_ lane: Lane) {
         let token = generation
-        running = Task { [weak self] in
+        lane.running = Task { [weak self] in
             await Task.yield()
             guard let self, token == generation else { return }
             defer {
-                if token == generation { running = nil; schedule() }
+                if token == generation { lane.running = nil; schedule() }
             }
-            guard let first = waiting.max(by: {
+            guard let first = waiting.lazy.filter({ self.lane(for: $0) === lane }).max(by: {
                 $0.priority == $1.priority ? (!$0.focused && $1.focused) : $0.priority < $1.priority
             }) else { return }
             func sameSource(_ request: Request) -> Bool {
@@ -203,7 +265,7 @@ final class ServerPreviewQueue {
             // The first useful tile should not wait for the entire screen.
             // Small following batches let Fit or a save take the next turn.
             var rows = [first.row]
-            if inspectionMedia == nil, ServerPreviewSize(rawValue: first.size)?.isThumbnail == true, !first.focused {
+            if inspectionMedia == nil, first.isThumbnail, !first.focused {
                 for request in waiting where request.priority == first.priority && sameSource(request) {
                     if !rows.contains(where: { $0.id == request.row.id }) { rows.append(request.row) }
                     if rows.count == Self.thumbnailBatchSize { break }
@@ -212,17 +274,17 @@ final class ServerPreviewQueue {
             let requests = waiting
             waiting.removeAll(keepingCapacity: true)
             for request in requests {
-                if sameSource(request), rows.contains(where: { self.matches($0, request.row) }) { active.append(request) }
+                if sameSource(request), rows.contains(where: { self.matches($0, request.row) }) { lane.active.append(request) }
                 else { waiting.append(request) }
             }
             do {
                 let images: [String: ReviewImage]
                 if let inspectionMedia {
-                    let image = try await client.inspect(first.row, with: inspectionMedia, priority: first.priority)
+                    let image = try await lane.client.inspect(first.row, with: inspectionMedia, priority: first.priority)
                     images = [first.row.id: image]
                 } else {
                     checkWaitingThumbnails()
-                    images = try await client.images(rows, size: first.size, preferPrimary: first.preferPrimary)
+                    images = try await lane.client.images(rows, size: first.size, preferPrimary: first.preferPrimary)
                 }
                 guard token == generation else { return }
                 if inspectionMedia == nil, first.size > ServerPreviewSize.smallThumbnail.rawValue {
@@ -236,13 +298,30 @@ final class ServerPreviewQueue {
                     }
                     checkWaitingThumbnails()
                 }
-                for request in active { request.reply.resume(returning: images[request.row.id]) }
+                // A watch or edit may have advanced the main worker's listing.
+                // Keep successful rows and retry only missing ones on the main connection.
+                if lane === thumbnails, lane.active.contains(where: { images[$0.row.id] == nil }) {
+                    waiting.insert(contentsOf: lane.active.filter { images[$0.row.id] == nil }, at: 0)
+                    lane.active.removeAll { images[$0.row.id] == nil }
+                    closeReader()
+                }
+                for request in lane.active { request.reply.resume(returning: images[request.row.id]) }
             } catch {
                 guard token == generation else { return }
-                for request in active { request.reply.resume(throwing: error) }
+                if lane === thumbnails, !lane.active.isEmpty {
+                    waiting.insert(contentsOf: lane.active, at: 0)
+                    closeReader()
+                } else {
+                    for request in lane.active { request.reply.resume(throwing: error) }
+                }
             }
-            active.removeAll()
+            lane.active.removeAll()
         }
+    }
+
+    private func closeReader() {
+        if let thumbnails { Task { await thumbnails.client.disconnect() } }
+        thumbnails = nil
     }
 }
 

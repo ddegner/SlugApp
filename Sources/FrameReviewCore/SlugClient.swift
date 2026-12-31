@@ -7,7 +7,7 @@ public struct SlugRefusal: LocalizedError, Sendable {
     public var errorDescription: String? { reason }
 }
 
-/// Keep one SSH stream. A preview and a field batch may travel together,
+/// On each SSH stream a preview and a field batch may travel together,
 /// with one FIFO reader matching replies. Everything else runs exclusively.
 actor ServerChannel {
     private let queue = DispatchSerialQueue(label: "com.degner.slug.ssh")
@@ -228,6 +228,35 @@ public actor SlugClient {
 
     private func listingCacheKey(for path: [String]) -> String {
         namespace + "|" + path.joined(separator: "/")
+    }
+
+    /// A second worker has its own issued photo IDs. Join only the exact
+    /// listing already on screen, without updating the main listing cache.
+    public func previewReader(for folder: RemoteFolder, primaryWritable: Bool) async -> SlugClient? {
+        guard !Task.isCancelled, !folder.includesSubfolders, !folder.photos.isEmpty,
+              listingKey == listingCacheKey(for: folder.path) else { return nil }
+        let token = generation
+        let reader = SlugClient(media: media, profileID: profileID)
+        do {
+            try await reader.join(folder, matching: namespace, primaryWritable: primaryWritable)
+            try Task.checkCancellation()
+            guard generation == token else { throw CancellationError() }
+            return reader
+        } catch {
+            await reader.disconnect()
+            return nil
+        }
+    }
+
+    private func join(_ folder: RemoteFolder, matching expected: String, primaryWritable: Bool) async throws {
+        let hello = try await connect()
+        try Task.checkCancellation()
+        // A writer may have left between greetings. Never hold the only
+        // write grant on a connection that sends no edits.
+        guard primaryWritable || !hello.writable, namespace == expected,
+              case .unchanged = try await command(.list(path: folder.path, known: folder.revision))
+        else { throw CancellationError() }
+        listingKey = listingCacheKey(for: folder.path)
     }
 
     public func list(_ path: [String]) async throws -> RemoteFolder {
