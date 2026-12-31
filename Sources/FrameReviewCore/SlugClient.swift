@@ -299,9 +299,9 @@ public actor SlugClient {
     }
 
     /// A local hit can finish a waiting view without taking a turn on the SSH stream.
-    public func cachedThumbnail(_ photo: RemotePhoto, size: Int, preferPrimary: Bool) async -> ReviewImage? {
+    public func cachedPreview(_ photo: RemotePhoto, size: Int, preferPrimary: Bool) async -> ReviewImage? {
         let token = generation, current = session, key = listingKey
-        guard ServerPreviewSize(rawValue: size)?.isThumbnail == true, !key.isEmpty, !Task.isCancelled else { return nil }
+        guard ServerPreviewSize(rawValue: size) != nil, !key.isEmpty, !Task.isCancelled else { return nil }
         let image = await media.serverImage(photo, namespace: key, size: size, preferPrimary: preferPrimary)
         guard let image, await channel.session == current, generation == token, session == current,
               key == listingKey, !Task.isCancelled else { return nil }

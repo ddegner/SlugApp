@@ -600,6 +600,7 @@ public actor MediaPipeline {
 
     private let memoryLimit: Int
     private let disk: ReviewPreviewDiskCache?
+    nonisolated var pendingServerWrites: Int { disk?.pendingCount ?? 0 }
     private let previewQueue = DispatchQueue(
         label: "com.frame-review.preview.foreground",
         qos: .userInitiated,
@@ -1403,6 +1404,11 @@ private final class ReviewPreviewDiskCache: @unchecked Sendable {
     private let directory: URL
     private let limit: Int
     private let queue = DispatchQueue(label: "com.frame-review.preview.disk", qos: .utility)
+    // Retain at most one wire frame's worth of compressed data, even when
+    // inventory or eviction is slow. Reads can use it until atomic publication.
+    private let pending = OSAllocatedUnfairLock(initialState: [(path: URL, data: Data)]())
+    var pendingCount: Int { pending.withLock { $0.count } }
+
     // Accessed only on the disk queue.
     private var inventory: [URL: Entry]?
     private var totalBytes = 0
@@ -1507,16 +1513,6 @@ private final class ReviewPreviewDiskCache: @unchecked Sendable {
     }
 
     private func writeImpl(_ image: ReviewImage, for request: ReviewImageRequest, format: Format) {
-        let manager = FileManager.default
-        do {
-            try manager.createDirectory(at: directory, withIntermediateDirectories: true)
-        } catch {
-            return
-        }
-        if inventory == nil {
-            loadInventory(manager)
-        }
-
         let path = fileURL(for: request, source: image.source, decoderBuild: image.decoderBuild, format: format)
         let data = NSMutableData()
         let type: UTType = format == .tiff ? .tiff : .png
@@ -1552,26 +1548,37 @@ private final class ReviewPreviewDiskCache: @unchecked Sendable {
         }
     }
 
-    func remoteData(key: String, prefix: String, storing data: Data? = nil) -> Data? {
-        queue.sync {
-            let hash = SHA256.hash(data: Data(key.utf8)).map { String(format: "%02x", $0) }.joined()
-            let path = directory.appendingPathComponent(Self.prefix + prefix + hash + ".slug")
-            guard let data else {
-                guard let size = try? path.resourceValues(forKeys: [.fileSizeKey]).fileSize,
-                      size <= SlugWire.maxFrame else { return nil }
-                return try? Data(contentsOf: path)
+    private func remotePath(key: String, prefix: String) -> URL {
+        let hash = SHA256.hash(data: Data(key.utf8)).map { String(format: "%02x", $0) }.joined()
+        return directory.appendingPathComponent(Self.prefix + prefix + hash + ".slug")
+    }
+
+    func remoteData(key: String, prefix: String) -> Data? {
+        let path = remotePath(key: key, prefix: prefix)
+        if let data = pending.withLock({ $0.last { $0.path == path }?.data }) { return data }
+        guard let size = try? path.resourceValues(forKeys: [.fileSizeKey]).fileSize,
+              size <= SlugWire.maxFrame else { return nil }
+        return try? Data(contentsOf: path)
+    }
+
+    func writeRemote(_ data: Data, key: String, prefix: String) {
+        let path = remotePath(key: key, prefix: prefix)
+        pending.withLock { writes in
+            guard writes.count < 32,
+                  writes.reduce(data.count, { $0 + $1.data.count }) <= min(limit, SlugWire.maxFrame) else { return }
+            writes.append((path, data))
+            // Use the same FIFO as local writes and forgetting an account.
+            queue.async {
+                self.store(data, at: path)
+                self.pending.withLock { _ = $0.removeFirst() }
             }
-            let manager = FileManager.default
-            guard data.count <= min(limit, SlugWire.maxFrame),
-                  (try? manager.createDirectory(at: directory, withIntermediateDirectories: true)) != nil else { return nil }
-            if inventory == nil { loadInventory(manager) }
-            store(data, at: path)
-            return nil
         }
     }
 
     private func store(_ data: Data, at path: URL) {
         let manager = FileManager.default
+        guard (try? manager.createDirectory(at: directory, withIntermediateDirectories: true)) != nil else { return }
+        if inventory == nil { loadInventory(manager) }
         let replacedBytes = inventory?[path]?.bytes ?? 0
         if totalBytes - replacedBytes + data.count > limit {
             let oldestFirst = inventory?.sorted { $0.value.modified < $1.value.modified } ?? []
@@ -1645,7 +1652,8 @@ extension MediaPipeline {
     }
 
     func storeServerListing(_ folder: RemoteFolder, key: String) {
-        if let data = try? JSONEncoder().encode(folder) { _ = disk?.remoteData(key: "folder-" + key, prefix: accountPrefix(key), storing: data) }
+        guard let disk, let data = try? JSONEncoder().encode(folder) else { return }
+        disk.writeRemote(data, key: "folder-" + key, prefix: accountPrefix(key))
     }
 
     /// Use the local header, orientation, RAW rendering and memory reservations.
@@ -1704,7 +1712,7 @@ extension MediaPipeline {
         if let data = received ?? disk?.remoteData(key: request.revision, prefix: prefix) {
             guard let pixels = Self.serverPixels(data, limit: size) else { return nil }
             image = ReviewImage(image: pixels, source: .raster, server: (request, .worker))
-            if received != nil { _ = disk?.remoteData(key: request.revision, prefix: prefix, storing: data) }
+            if received != nil { disk?.writeRemote(data, key: request.revision, prefix: prefix) }
         } else {
             guard let pixels = localServerThumbnail(photo, namespace: namespace, prefix: prefix,
                                                     size: size, preferPrimary: preferPrimary) else { return nil }
@@ -1715,7 +1723,7 @@ extension MediaPipeline {
     }
 
     /// Waiting views and the final check before a download share this reduction.
-    /// Only a thumbnail can finish locally. A known pair is one photo. The larger
+    /// Only a thumbnail can use a larger rendition. A known pair is one photo. The larger
     /// preview must match both image revisions and the requested source.
     /// Use the worker's actual rendering, including any fallback it made.
     private func localServerThumbnail(_ photo: RemotePhoto, namespace: String, prefix: String,

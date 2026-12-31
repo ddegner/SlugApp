@@ -218,7 +218,7 @@ actor InProcessServer: ServerSession {
         return folder
     }
 
-    func cachedThumbnail(_ photo: RemotePhoto, size: Int, preferPrimary: Bool) async -> ReviewImage? {
+    func cachedPreview(_ photo: RemotePhoto, size: Int, preferPrimary: Bool) async -> ReviewImage? {
         guard usePreviewCache, let previewMedia else { return nil }
         let image = await previewMedia.serverImage(photo, namespace: peerID, size: size, preferPrimary: preferPrimary)
         cacheChecks += 1

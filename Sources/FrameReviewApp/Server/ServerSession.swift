@@ -13,7 +13,7 @@ protocol ServerSession: Actor {
     func list(_ path: [String]) async throws -> RemoteFolder
     func listTree(_ path: [String]) async throws -> RemoteFolder
     func rememberListing(_ folder: RemoteFolder) async
-    func cachedThumbnail(_ photo: RemotePhoto, size: Int, preferPrimary: Bool) async -> ReviewImage?
+    func cachedPreview(_ photo: RemotePhoto, size: Int, preferPrimary: Bool) async -> ReviewImage?
     func images(_ photos: [RemotePhoto], size: Int, preferPrimary: Bool) async throws -> [String: ReviewImage]
     func downloadCopies(_ photos: [RemoteDownload], to folder: URL,
                         expected: IngestDirectorySnapshot?, progress: (@Sendable (Int) async -> Void)?) async throws -> [PhotoFile]
@@ -22,7 +22,7 @@ protocol ServerSession: Actor {
 extension ServerSession {
     func previewReader(for folder: RemoteFolder, primaryWritable: Bool) async -> Self? { nil }
 
-    func cachedThumbnail(_ photo: RemotePhoto, size: Int, preferPrimary: Bool) async -> ReviewImage? { nil }
+    func cachedPreview(_ photo: RemotePhoto, size: Int, preferPrimary: Bool) async -> ReviewImage? { nil }
 
     /// Match the worker's receipt to the requested photo before advancing
     /// progress or handing the files to another application.
@@ -83,11 +83,29 @@ final class ServerPreviewQueue {
         let focused: Bool
         let priority: ReviewImagePriority
         let reply: CheckedContinuation<ReviewImage?, Error>
-        var checkCache: Bool
+        enum Lookup { case none, initial, largerReply }
+        var lookup = Lookup.none
+        var needsLookup: Bool { lookup != .none }
 
         var isThumbnail: Bool { ServerPreviewSize(rawValue: size)?.isThumbnail == true }
 
-        var visibleThumbnail: Bool { isThumbnail && (priority == .visible || priority == .preview) }
+        var isVisible: Bool { priority == .visible || priority == .preview }
+
+        // A larger reply can supply the waiting tile while the next Fit travels.
+        // Otherwise serve visible tiles before speculative Fit, even at startup.
+        enum TransferOrder: Comparable {
+            case prefetch, reducing, predictedFit, visible, neighbor, preview
+        }
+
+        var transferOrder: TransferOrder {
+            switch priority {
+            case .prefetch: .prefetch
+            case .visible: lookup == .largerReply ? .reducing : .visible
+            case .previewFitLookahead: .predictedFit
+            case .previewLookahead: .neighbor
+            case .preview: .preview
+            }
+        }
 
         func sameRendition(as other: Request) -> Bool {
             size == other.size && preferPrimary == other.preferPrimary && row == other.row
@@ -161,18 +179,20 @@ final class ServerPreviewQueue {
             try Task.checkCancellation()
             return try await withCheckedThrowingContinuation { continuation in
                 var request = Request(token: token, row: row, size: size, preferPrimary: preferPrimary,
-                                      focused: focused, priority: priority, reply: continuation, checkCache: false)
+                                      focused: focused, priority: priority, reply: continuation)
                 if let lane = lanes.first(where: { lane in
                     lane.active.contains { $0.size == size && $0.preferPrimary == preferPrimary && matches($0.row, row) }
                 }) {
                     lane.active.append(request)
                 } else {
                     // A new viewer can join a lookup already underway or share its miss.
-                    request.checkCache = request.visibleThumbnail && inspectionMedia == nil && !waiting.contains {
-                        $0.visibleThumbnail && !$0.checkCache && $0.sameRendition(as: request)
+                    if request.isVisible, inspectionMedia == nil {
+                        request.lookup = waiting.first {
+                            $0.isVisible && $0.sameRendition(as: request)
+                        }?.lookup ?? .initial
                     }
                     waiting.append(request)
-                    if lanes.contains(where: { !$0.active.isEmpty }) { checkWaitingThumbnails() }
+                    if lanes.contains(where: { !$0.active.isEmpty }) { checkWaitingPreviews() }
                     schedule()
                 }
             }
@@ -213,21 +233,21 @@ final class ServerPreviewQueue {
 
     /// Keep each request in its original place until the cache actually supplies it.
     /// A miss waits for a larger reply or its usual turn. Never race an active transfer.
-    private func checkWaitingThumbnails() {
-        guard local == nil, waiting.contains(where: \.checkCache) else { return }
+    private func checkWaitingPreviews() {
+        guard local == nil, waiting.contains(where: \.needsLookup) else { return }
         let token = generation
         local = Task { [weak self] in
             guard let self else { return }
             defer { if generation == token { local = nil } }
-            while generation == token, let i = waiting.firstIndex(where: \.checkCache) {
+            while generation == token, let i = waiting.firstIndex(where: \.needsLookup) {
                 let request = waiting[i]
                 // Clear the group before awaiting. A larger reply can rearm it
                 // while the lookup is suspended, even if this viewer cancels.
-                for j in waiting.indices where waiting[j].checkCache && waiting[j].sameRendition(as: request) {
-                    waiting[j].checkCache = false
+                for j in waiting.indices where waiting[j].needsLookup && waiting[j].sameRendition(as: request) {
+                    waiting[j].lookup = .none
                 }
-                guard let image = await primary.client.cachedThumbnail(request.row, size: request.size,
-                                                                        preferPrimary: request.preferPrimary),
+                guard let image = await primary.client.cachedPreview(request.row, size: request.size,
+                                                                      preferPrimary: request.preferPrimary),
                       generation == token else { continue }
                 // Cancellation, a reset or the network scheduler may have taken the request.
                 for j in waiting.indices.reversed() {
@@ -255,7 +275,7 @@ final class ServerPreviewQueue {
                 if token == generation { lane.running = nil; schedule() }
             }
             guard let first = waiting.lazy.filter({ self.lane(for: $0) === lane }).max(by: {
-                $0.priority == $1.priority ? (!$0.focused && $1.focused) : $0.priority < $1.priority
+                $0.transferOrder == $1.transferOrder ? (!$0.focused && $1.focused) : $0.transferOrder < $1.transferOrder
             }) else { return }
             func sameSource(_ request: Request) -> Bool {
                 request.size == first.size && request.preferPrimary == first.preferPrimary
@@ -266,7 +286,7 @@ final class ServerPreviewQueue {
             // Small following batches let Fit or a save take the next turn.
             var rows = [first.row]
             if inspectionMedia == nil, first.isThumbnail, !first.focused {
-                for request in waiting where request.priority == first.priority && sameSource(request) {
+                for request in waiting where request.transferOrder == first.transferOrder && sameSource(request) {
                     if !rows.contains(where: { $0.id == request.row.id }) { rows.append(request.row) }
                     if rows.count == Self.thumbnailBatchSize { break }
                 }
@@ -283,20 +303,20 @@ final class ServerPreviewQueue {
                     let image = try await lane.client.inspect(first.row, with: inspectionMedia, priority: first.priority)
                     images = [first.row.id: image]
                 } else {
-                    checkWaitingThumbnails()
+                    checkWaitingPreviews()
                     images = try await lane.client.images(rows, size: first.size, preferPrimary: first.preferPrimary)
                 }
                 guard token == generation else { return }
                 if inspectionMedia == nil, first.size > ServerPreviewSize.smallThumbnail.rawValue {
                     for i in waiting.indices {
                         let pending = waiting[i]
-                        if pending.visibleThumbnail, pending.size < first.size,
+                        if pending.isVisible, pending.isThumbnail, pending.size < first.size,
                            pending.preferPrimary == first.preferPrimary,
                            images[pending.row.id] != nil, rows.contains(pending.row) {
-                            waiting[i].checkCache = true
+                            waiting[i].lookup = .largerReply
                         }
                     }
-                    checkWaitingThumbnails()
+                    checkWaitingPreviews()
                 }
                 // A watch or edit may have advanced the main worker's listing.
                 // Keep successful rows and retry only missing ones on the main connection.

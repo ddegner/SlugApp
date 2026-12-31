@@ -621,6 +621,7 @@ struct MediaPipelineTests {
         #expect(image?.pixelWidth == 96)
         let folder = RemoteFolder(path: [], children: [], photos: [original], revision: "v1")
         await first.storeServerListing(folder, key: "host1/root")
+        try await waitForWrites(first)
         let second = MediaPipeline(cacheDirectory: cache)
         #expect(await second.serverListing(for: "host1/root")?.revision == "v1")
         #expect(await second.serverListing(for: "host2/root") == nil)
@@ -749,6 +750,7 @@ struct MediaPipelineTests {
             let bytes = try Data(contentsOf: url)
             _ = try #require(await media.serverImage(row, namespace: scope, size: size, received: bytes))
         }
+        try await waitForWrites(media)
         let before = try FileManager.default.contentsOfDirectory(atPath: cache.path).sorted()
         #expect(before.count == 3)
         let batch = try await media.cachedServerPreviews(photos + [photos[1]], namespace: scope,
@@ -829,6 +831,35 @@ struct MediaPipelineTests {
         #expect(await media.serverImage(row, namespace: scope, size: 384)?.pixelWidth == 384)
         let limited = MediaPipeline(cacheDirectory: dir.appending(path: "cache"), memoryLimit: 4096)
         #expect(await limited.serverImage(row, namespace: scope, size: 384) == nil)
+    }
+
+    private func waitForWrites(_ media: MediaPipeline) async throws {
+        let end = ContinuousClock.now + .seconds(3)
+        while media.pendingServerWrites > 0, ContinuousClock.now < end { try await Task.sleep(for: .milliseconds(2)) }
+        try #require(media.pendingServerWrites == 0)
+    }
+
+    @Test func queuedListingsRespectLatestValueEvictionAndAccountRemoval() async throws {
+        let dir = testTemporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        func listing(_ revision: String) -> RemoteFolder {
+            RemoteFolder(path: [], children: [], photos: [], revision: revision)
+        }
+        let bytes = try JSONEncoder().encode(listing("1")).count
+        let media = MediaPipeline(cacheDirectory: dir, diskLimit: 2 * bytes)
+        await media.storeServerListing(listing("1"), key: "A|1")
+        await media.storeServerListing(listing("2"), key: "A|1")
+        #expect(await media.serverListing(for: "A|1")?.revision == "2")
+        try await waitForWrites(media)
+        await media.storeServerListing(listing("3"), key: "B|1")
+        try await waitForWrites(media)
+        await media.storeServerListing(listing("4"), key: "A|2")
+        try await media.forgetServerCache(peer: "A")
+        #expect(media.pendingServerWrites == 0)
+        let reopened = MediaPipeline(cacheDirectory: dir)
+        #expect(await reopened.serverListing(for: "A|1") == nil)
+        #expect(await reopened.serverListing(for: "A|2") == nil)
+        #expect(await reopened.serverListing(for: "B|1")?.revision == "3")
     }
 
     private func writeJPEG(at url: URL, orientation: CGImagePropertyOrientation) throws {

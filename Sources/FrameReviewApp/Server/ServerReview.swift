@@ -1140,7 +1140,7 @@ final class ServerReview {
         if priority == .visible || priority == .preview { requestFields([key]) }
         let token = generation
         do {
-            let focused = priority == .visible && tab.focused?.id == key
+            let focused = priority == .visible && workspace?.focusedCapture?.id == key
             let image = try await previews.image(row, size: size, priority: priority,
                                                  preferPrimary: preferPrimary, focused: focused)
             guard acceptsRead(token), rows[key] == row else { return nil }
