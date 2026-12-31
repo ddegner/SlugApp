@@ -27,17 +27,7 @@ struct FolderSidebarNavigationTests {
         workspace.addTab(FolderLease(root))
         await settle(workspace)
         workspace.activeTab?.mode = role == .contactSheet ? .grid : .preview
-        let view = role == .contactSheet ? AnyView(WorkspaceView(workspace: workspace))
-                                        : AnyView(PreviewWindowView(workspace: workspace))
-        // SwiftPM's offscreen host may not be the foreground app. Model an active window
-        // without stealing focus from the desktop. The UI test covers native key delivery.
-        let host = NSHostingController(rootView: view.environment(\.appearsActive, true))
-        let window = NSWindow(contentViewController: host)
-        window.isReleasedWhenClosed = false
-        window.setContentSize(NSSize(width: 1120, height: 720))
-        window.setFrameOrigin(NSPoint(x: -2000, y: -2000))
-        workspace.windowRouter.register(window, as: role)
-        window.orderBack(nil)
+        let (host, window) = reviewWindow(workspace, role: role)
         defer {
             workspace.windowRouter.register(nil, as: role)
             window.close()
@@ -304,6 +294,79 @@ struct FolderSidebarNavigationTests {
         try await wait(host) { outline.selectedRow == outline.numberOfRows - 3 && outline.numberOfRows >= 12 }
         #expect(workspace.browser.current?.reference.path == delivery.path)
         #expect(workspace.sidebarRoots.roots.count == 2)
+    }
+
+    @Test(arguments: [false, true])
+    func openingRemoteFolderGivesTheGridTheFirstArrowWhenPhotosArrive(useMenu: Bool) async throws {
+        try await withRemoteSidebar { workspace, remote, session, host, window, list in
+            await session.holdListings(true)
+            await session.delayReads(true)
+            if useMenu {
+                let menu = try contextMenu(in: list, row: list.selectedRow, window: window)
+                try openFolder(from: menu, title: "Open Folder")
+            } else {
+                try key(36, characters: "\r", in: window)
+            }
+            try await wait(host) { remote.loading }
+            #expect(window.firstResponder === list)
+            await session.holdListings(false)
+            try await wait(host) { remote.tab.visible.count == 2 && GridSurface.find(in: host, for: remote.tab) != nil }
+            let tab = remote.tab
+            let grid = try #require(GridSurface.find(in: host, for: tab))
+            #expect(window.firstResponder === grid)
+            #expect(tab.focus == tab.visible[0].id && tab.selection.isEmpty)
+            let right = try keyEvent(124, in: window)
+            #expect(workspace.handleReviewShortcut(right, surfaceMode: .grid))
+            #expect(tab.focus == tab.visible[1].id && tab.selection.isEmpty)
+            await session.delayReads(false)
+            try await wait(host) { remote.fields.count == 2 }
+            #expect(tab.focus == tab.visible[1].id)
+
+            // Reopening the same folder keeps the photographer's place and choices.
+            let second = tab.visible[1].id
+            tab.selection = [second]
+            try #require(window.makeFirstResponder(list))
+            await layout(host)
+            await session.holdListings(true)
+            try key(76, characters: "\u{3}", in: window)
+            try await wait(host) { remote.loading }
+            await session.holdListings(false)
+            try await wait(host) { !remote.loading && GridSurface.find(in: host, for: tab) != nil }
+            #expect(window.firstResponder === GridSurface.find(in: host, for: tab))
+            #expect(tab.focus == second && tab.selection == [second])
+        }
+    }
+
+    @Test(arguments: [false, true])
+    func openingRemoteFolderInPreviewKeepsTheKeyboardInFolders(disclose: Bool) async throws {
+        try await withRemoteSidebar(role: .preview) { workspace, remote, _, host, window, list in
+            workspace.presentReviewWindow = { _ in Issue.record("Opening a folder in Preview raised another window") }
+            if disclose { try key(124, in: window) }
+            else { try key(36, characters: "\r", in: window) }
+            try await wait(host) { remote.tab.visible.count == 2 }
+            #expect(window.firstResponder === list)
+        }
+    }
+
+    @Test func delayedRemoteOpenRespectsNewerFolderNavigation() async throws {
+        try await withRemoteSidebar { _, remote, session, host, window, list in
+            // A disclosure can require the first server connection. Keep browsing in Folders.
+            let root = list.selectedRow
+            try key(124, in: window)
+            try await wait(host) { remote.isActive && list.numberOfRows == root + 2 }
+            #expect(window.firstResponder === list)
+            try key(125, in: window)
+            try await wait(host) { list.selectedRow == root + 1 }
+            await session.holdListings(true)
+            try key(36, characters: "\r", in: window)
+            try await wait(host) { remote.loading }
+            try key(126, in: window)
+            try await wait(host) { list.selectedRow == root }
+            await session.holdListings(false)
+            try await wait(host) { remote.path == ["Child"] && GridSurface.find(in: host, for: remote.tab) != nil }
+            #expect(window.firstResponder === list)
+            #expect(list.selectedRow == root)
+        }
     }
 
     @Test func disconnectRestoresTheShortcutAfterBrowsingNestedSiblings() async throws {
@@ -636,8 +699,8 @@ struct FolderSidebarNavigationTests {
         return try #require(outline.menu(for: event))
     }
 
-    private func openFolder(from menu: NSMenu) throws {
-        let item = try #require(menu.item(withTitle: "Open in \(AppMetadata.displayName)"))
+    private func openFolder(from menu: NSMenu, title: String = "Open in \(AppMetadata.displayName)") throws {
+        let item = try #require(menu.item(withTitle: title))
         try #require(item.isEnabled)
         menu.performActionForItem(at: menu.index(of: item))
     }
@@ -680,6 +743,56 @@ struct FolderSidebarNavigationTests {
     private func outline(in host: NSView) async throws -> NSOutlineView {
         try await wait(host) { descendants(host).contains { $0 is NSOutlineView } }
         return try #require(descendants(host).compactMap { $0 as? NSOutlineView }.first)
+    }
+
+    private func withRemoteSidebar(
+        role: ReviewWindow = .contactSheet,
+        _ test: (Workspace, ServerReview, InProcessServer, NSView, NSWindow, NSOutlineView) async throws -> Void
+    ) async throws {
+        _ = NSApplication.shared
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        try await ServerSessionTests().withServerFolders(count: 2) { archive, state in
+            let child = archive.appending(path: "Child")
+            try FileManager.default.createDirectory(at: child, withIntermediateDirectories: false)
+            try FileManager.default.copyItem(at: archive.appending(path: "A0.jpg"), to: child.appending(path: "A0.jpg"))
+            let profile = try JSONDecoder().decode(SlugProfile.self, from: Data(#"{"host":"studio","user":"editor","hostKey":"test"}"#.utf8))
+            let session = try InProcessServer(root: archive, state: state, peer: profile.namespace)
+            let workspace = fixture.workspace()
+            workspace.preferences.showInspector = false
+            let shortcut = try workspace.serverFolders.add(ServerFolder(profile: profile, root: Directory.identifier(archive),
+                                                                          path: [], name: "Remote shoot"))
+            let remote = ServerReview(workspace: workspace, session: session, location: shortcut)
+            workspace.idleServers[shortcut.profileID] = remote
+            fixture.defaults.set(true, forKey: "reviewPreviewShowsFolders")
+            fixture.defaults.set(false, forKey: "reviewPreviewShowsDetails")
+            let (host, window) = reviewWindow(workspace, role: role)
+            defer {
+                remote.stop()
+                workspace.windowRouter.register(nil, as: role)
+                window.close()
+            }
+            let list = try await outline(in: host.view)
+            try await wait(host.view) { window.firstResponder === list }
+            try key(15, characters: "r", in: window)
+            try await wait(host.view) { list.selectedRow == list.numberOfRows - 1 }
+            try await test(workspace, remote, session, host.view, window, list)
+        }
+    }
+
+    private func reviewWindow(_ workspace: Workspace, role: ReviewWindow) -> (NSViewController, NSWindow) {
+        let view = role == .contactSheet ? AnyView(WorkspaceView(workspace: workspace))
+                                        : AnyView(PreviewWindowView(workspace: workspace))
+        // SwiftPM's offscreen host may not be the foreground app. Model an active window
+        // without stealing focus from the desktop. The UI test covers native key delivery.
+        let host = NSHostingController(rootView: view.defaultAppStorage(workspace.defaults).environment(\.appearsActive, true))
+        let window = NSWindow(contentViewController: host)
+        window.isReleasedWhenClosed = false
+        window.setContentSize(NSSize(width: 1120, height: 720))
+        window.setFrameOrigin(NSPoint(x: -2000, y: -2000))
+        workspace.windowRouter.register(window, as: role)
+        window.orderBack(nil)
+        return (host, window)
     }
 
     private func sidebar(_ workspace: Workspace, defaults: UserDefaults,

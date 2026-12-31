@@ -10,7 +10,6 @@ struct FolderSidebarView: View {
     @Environment(\.reviewFocusCoordinator) private var coordinator
     @State private var navigation = FolderListFocus()
     @State private var selection: RowID?
-    @State private var highlightedRow: (row: RowID, location: BrowserSelection)?
     @State private var selectionRecovery: Task<Void, Never>?
     @State private var typeahead = ""
     @State private var lastTypeahead: ContinuousClock.Instant?
@@ -37,7 +36,7 @@ struct FolderSidebarView: View {
             .onChange(of: browserSelection, initial: true) { _, location in
                 // The next arrow can arrive after the folder opens but before
                 // SwiftUI delivers this change. Keep that newer highlight.
-                if highlightedRow?.location != location { highlightedRow = nil }
+                if navigation.highlightedRow?.location != location { navigation.highlightedRow = nil }
                 scheduleSelectionSynchronization()
             }
             .onChange(of: workspace.serverFolders.items) { before, after in
@@ -51,8 +50,8 @@ struct FolderSidebarView: View {
             .onChange(of: listFocused) { _, focused in
                 if !focused {
                     typeahead = ""
-                    if !isInteractionBlocked, highlightedRow != nil {
-                        highlightedRow = nil
+                    if !isInteractionBlocked, navigation.highlightedRow != nil {
+                        navigation.highlightedRow = nil
                         scheduleSelectionSynchronization()
                     }
                 }
@@ -61,7 +60,7 @@ struct FolderSidebarView: View {
                 navigation.hasNavigableRows = hasFolders
                 if !hasFolders, listFocused || navigation.outline.map({ $0.window?.firstResponder === $0 }) == true {
                     listFocused = false
-                    highlightedRow = nil
+                    navigation.highlightedRow = nil
                     typeahead = ""
                     workspace.focusPhoto(in: window)
                 }
@@ -73,7 +72,7 @@ struct FolderSidebarView: View {
             .onChange(of: isPaneVisible) { _, visible in
                 if !visible {
                     listFocused = false
-                    highlightedRow = nil
+                    navigation.highlightedRow = nil
                     typeahead = ""
                     sectionDrag.cancel()
                 }
@@ -81,7 +80,7 @@ struct FolderSidebarView: View {
             .onChange(of: isInteractionBlocked) { _, blocked in
                 if blocked { sectionDrag.cancel() }
                 else {
-                    if !listFocused { highlightedRow = nil }
+                    if !listFocused { navigation.highlightedRow = nil }
                     scheduleSelectionSynchronization()
                 }
             }
@@ -240,16 +239,7 @@ struct FolderSidebarView: View {
         })
     }
 
-    private struct BrowserSelection: Equatable {
-        let path: String?
-        let origin: FolderBrowserOrigin?
-        let remotePath: ServerFolderRow?
-    }
-
-    private var browserSelection: BrowserSelection {
-        BrowserSelection(path: workspace.browser.current?.reference.path,
-                         origin: workspace.browser.preferredSelection, remotePath: workspace.serverReview?.currentRow)
-    }
+    private var browserSelection: BrowserSelection { BrowserSelection(workspace) }
 
     private func synchronizeRoots() {
         roots = roots.filter { rootLocations[$0.key] != nil }
@@ -323,8 +313,8 @@ struct FolderSidebarView: View {
         return Binding(get: { isRemoteExpanded(row) }, set: { expanded in
             guard !isInteractionBlocked else { return }
             workspace.serverFolders.setExpanded(expanded, for: row)
-            // The first connection needs a full listing.
-            if expanded && !canDisclose(row) { openRemote(row) }
+            // Connecting for disclosure needs a full listing, but the keyboard stays in Folders.
+            if expanded && !canDisclose(row) { workspace.openServerFolder(row.folder, path: row.path, from: nil) }
         })
     }
 
@@ -357,7 +347,7 @@ struct FolderSidebarView: View {
     }
 
     private func openRemote(_ row: ServerFolderRow) {
-        workspace.openServerFolder(row.folder, path: row.path)
+        workspace.openServerFolder(row.folder, path: row.path, from: window)
     }
 
     private func addRemote() {
@@ -367,6 +357,7 @@ struct FolderSidebarView: View {
 
     private func remoteRow(_ row: ServerFolderRow) -> some View {
         let id = RowID.remote(row)
+        let open = { activateRow(id) { openRemote(row) } }
         let connection = workspace.serverConnection(for: row.folder)
         // Only the open shortcut can supply a photo command or a drop destination.
         let server = workspace.serverReview?.location?.id == row.folder.id ? workspace.serverReview : nil
@@ -374,7 +365,7 @@ struct FolderSidebarView: View {
         return FolderSidebarRow(row: id, name: row.name, path: ([row.folder.host] + row.path).joined(separator: "/"),
                                 problem: row.folder.parked == nil ? problem : "Folder removed",
                                 includesSubfolders: connection?.includesSubfolders(at: row.path) == true,
-                                activate: { activateRow(id) { openRemote(row) } }) {
+                                activate: open) {
             if row.isRoot, let connection {
                 if server?.loading == true { ProgressView().controlSize(.small) }
                 else if !connection.connected { Image(systemName: "network.slash").help("Disconnected") }
@@ -387,7 +378,7 @@ struct FolderSidebarView: View {
             }
         })
         .contextMenu {
-            Button("Open Folder") { openRemote(row) }
+            Button("Open Folder", action: open)
             Button(ShortcutCommand.copyFolderPath.title, systemImage: "doc.on.doc",
                    action: ServerFolder.copyPathAction(row.path).perform)
             if let server {
@@ -488,14 +479,14 @@ struct FolderSidebarView: View {
                       rows.parent(of: ids[index + 1]) == selection else { return .ignored }
                 return highlight(ids[index + 1])
             }
-            highlightedRow = (selection, browserSelection)
+            navigation.highlightedRow = (selection, browserSelection)
             expanded.wrappedValue = true
             return .handled
         }
         .onKeyPress(.leftArrow, phases: .down) { _ in
             guard !isInteractionBlocked, let selection, visibleIDs.contains(selection) else { return .ignored }
             if let expanded = disclosure(for: selection, rows: rows), expanded.wrappedValue {
-                highlightedRow = (selection, browserSelection)
+                navigation.highlightedRow = (selection, browserSelection)
                 expanded.wrappedValue = false
             } else if let parent = rows.parent(of: selection), visibleIDs.contains(parent) {
                 return highlight(parent)
@@ -696,7 +687,7 @@ struct FolderSidebarView: View {
     private func activateRow(_ row: RowID, action: () -> Void) {
         guard !isInteractionBlocked else { return }
         selectionRecovery?.cancel()
-        highlightedRow = nil
+        navigation.highlightedRow = nil
         listFocused = true
         selection = row
         action()
@@ -740,7 +731,7 @@ struct FolderSidebarView: View {
 
     private func highlight(_ row: RowID) -> KeyPress.Result {
         selectionRecovery?.cancel()
-        highlightedRow = (row, browserSelection)
+        navigation.highlightedRow = (row, browserSelection)
         selection = row
         return .handled
     }
@@ -756,7 +747,7 @@ struct FolderSidebarView: View {
 
     private func activate(_ row: RowID, rows: SidebarRows) -> KeyPress.Result {
         guard !isInteractionBlocked else { return .ignored }
-        highlightedRow = nil
+        navigation.highlightedRow = nil
         typeahead = ""
         switch row {
         case .remote(let path): openRemote(path)
@@ -814,7 +805,7 @@ struct FolderSidebarView: View {
             guard !Task.isCancelled else { return }
             let rows = sidebarRows
             let ids = Set(orderedRows(rows))
-            var row = highlightedRow?.row ?? preferredRow(in: rows)
+            var row = navigation.highlightedRow?.row ?? preferredRow(in: rows)
             var visited: Set<RowID> = []
             while let current = row, !ids.contains(current) {
                 guard visited.insert(current).inserted else { row = nil; break }
@@ -1139,12 +1130,32 @@ private struct SidebarRowIconButton: View {
     }
 }
 
+private struct BrowserSelection: Equatable {
+    let path: String?
+    let origin: FolderBrowserOrigin?
+    let remotePath: ServerFolderRow?
+
+    @MainActor init(_ workspace: Workspace) {
+        path = workspace.browser.current?.reference.path
+        origin = workspace.browser.preferredSelection
+        remotePath = workspace.serverReview?.currentRow
+    }
+}
 
 /// The outline outlives its reusable header rows. Only the visible sidebar participates in Tab.
 @MainActor
 final class FolderListFocus {
     weak var outline: NSOutlineView?
     var hasNavigableRows = true
+    fileprivate var highlightedRow: (row: FolderSidebarView.RowID, location: BrowserSelection)?
+
+    // Activating a folder clears the highlight. An arrow or typeahead during
+    // the wait belongs to the new location and keeps the keyboard in Folders.
+    func preserveNewerHighlight(in workspace: Workspace) -> Bool {
+        guard highlightedRow != nil else { return false }
+        highlightedRow?.location = BrowserSelection(workspace)
+        return true
+    }
 }
 
 private struct FolderSidebarSelectionStyle: NSViewRepresentable {

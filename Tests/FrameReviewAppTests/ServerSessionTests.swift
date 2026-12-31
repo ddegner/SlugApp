@@ -215,7 +215,11 @@ actor InProcessServer: ServerSession {
         return reply
     }
 
+    private var pauseListing = false
+    func holdListings(_ value: Bool) { pauseListing = value }
+
     func list(_ path: [String]) async throws -> RemoteFolder {
+        while pauseListing { try await Task.sleep(for: .milliseconds(5)) }
         guard case .folder(let folder) = try await command(.list(path: path, known: nil)) else {
             throw RemoteError("Missing listing")
         }

@@ -52,7 +52,7 @@ extension Workspace {
         return review
     }
 
-    func openServerFolder(_ folder: ServerFolder, path: [String]? = nil) {
+    func openServerFolder(_ folder: ServerFolder, path: [String]? = nil, from sidebarWindow: ReviewWindow? = .contactSheet) {
         guard !reviewInteractionBlocked, serverFolders.items.contains(folder) else { return }
         guard folder.parked == nil else {
             notice = "This folder was removed. Restore it in its parent folder before opening this shortcut."
@@ -60,24 +60,26 @@ extension Workspace {
         }
         let destination = path ?? folder.path
         guard destination.starts(with: folder.path) else { return }
-        if deferSelectionMetadataDeparture(resume: { [weak self] in self?.openServerFolder(folder, path: destination) }) { return }
+        if deferSelectionMetadataDeparture(resume: { [weak self] in
+            self?.openServerFolder(folder, path: destination, from: sidebarWindow)
+        }) { return }
         let existing = server(for: folder.profileID)
         if existing?.matches(folder) == false {
             notice = "This shortcut belongs to a different archive."
             return
         }
+        let review: ServerReview
         if let active = serverReview, active === existing {
-            cancelSidebarFolderOpen()
-            active.open(destination, from: folder)
-            return
+            review = active
+        } else {
+            guard leaveSlugServer(keepingConnection: true) else { return }
+            review = idleServers.removeValue(forKey: folder.profileID) ?? ServerReview(workspace: self, location: folder)
+            serverReview = review
+            review.attach()
+            if sidebarWindow == .contactSheet { showGrid() }
         }
-        guard leaveSlugServer(keepingConnection: true) else { return }
         cancelSidebarFolderOpen()
-        let review = idleServers.removeValue(forKey: folder.profileID) ?? ServerReview(workspace: self, location: folder)
-        serverReview = review
-        review.attach()
-        showGrid()
-        review.open(destination, from: folder)
+        review.open(destination, from: folder, sidebarWindow: sidebarWindow)
     }
 
     func removeServerFolder(_ folder: ServerFolder) {
@@ -584,7 +586,7 @@ final class ServerReview {
     /// Only the new visit can accept instructions. It inherits the last
     /// accepted task, so changing folders never creates a second writer.
     private func openWhileWorking(_ requested: [String], from bookmark: ServerFolder?, history: FolderHistoryMove,
-                                  includingSubfolders scope: Bool?) {
+                                  includingSubfolders scope: Bool?, sidebarWindow: ReviewWindow?) {
         guard let workspace, let greeting else { return }
         loading = true
         connectTask = Task { [self] in
@@ -616,7 +618,7 @@ final class ServerReview {
                 workspace.finishingServers.append(self)
                 workspace.serverReview = next
                 next.attach()
-                next.display(folder, returning: returning)
+                next.display(folder, returning: returning, sidebarWindow: sidebarWindow)
                 if scope != nil || fallback != nil { next.rememberSubfolders(folder.includesSubfolders, at: requested) }
                 next.message = fallback
                 next.startHeartbeat()
@@ -647,13 +649,14 @@ final class ServerReview {
     }
 
     func open(_ requested: [String], from bookmark: ServerFolder? = nil, history: FolderHistoryMove = .visit,
-              includingSubfolders requestedScope: Bool? = nil) {
+              includingSubfolders requestedScope: Bool? = nil, sidebarWindow: ReviewWindow? = nil) {
         guard workspace?.serverReview === self, !stopped, !loading, !renderingPrint,
               requested.starts(with: bookmark?.path ?? basePath) else { return }
         if history == .back && requested != navigation.back.last { return }
         if history == .forward && requested != navigation.forward.last { return }
         if connected, workspace?.deferSelectionMetadataDeparture(in: tab.id, resume: { [weak self] in
-            self?.open(requested, from: bookmark, history: history, includingSubfolders: requestedScope)
+            self?.open(requested, from: bookmark, history: history, includingSubfolders: requestedScope,
+                       sidebarWindow: sidebarWindow)
         }) == true { return }
         guard (!connected && requested == path) || canLeave else { return }
         if let bookmark, bookmark != location {
@@ -667,7 +670,8 @@ final class ServerReview {
             // A refresh would replace IDs still in use. A different folder
             // can issue its own IDs on the same SSH connection immediately.
             guard requested != path || (bookmark != nil && bookmark != location) else { return }
-            openWhileWorking(requested, from: bookmark, history: history, includingSubfolders: requestedScope)
+            openWhileWorking(requested, from: bookmark, history: history, includingSubfolders: requestedScope,
+                             sidebarWindow: sidebarWindow)
             return
         }
         // A visit that only inherited unfinished work has no issued
@@ -751,7 +755,7 @@ final class ServerReview {
                     }
                     guard token == generation, !stopped else { return }
                 }
-                display(folder, history: history)
+                display(folder, history: history, sidebarWindow: destination == requested ? sidebarWindow : nil)
                 if requestedScope != nil || recovery?.save.includesSubfolders != nil || fallback != nil {
                     rememberSubfolders(folder.includesSubfolders, at: destination)
                 }
@@ -789,7 +793,8 @@ final class ServerReview {
     }
 
     func display(_ folder: RemoteFolder, history: FolderHistoryMove = .visit, recovering outcome: RemoteResult? = nil,
-                 keepingHistory: Bool = false, returning: ServerFolderHistory.Visit? = nil) {
+                 keepingHistory: Bool = false, returning: ServerFolderHistory.Visit? = nil,
+                 sidebarWindow: ReviewWindow? = nil) {
         guard let workspace else { return }
         cancelFieldReads()
         clearNeighbors()
@@ -854,6 +859,7 @@ final class ServerReview {
         workspace.updateVisible(in: tab, focusFirstVisibleIfNeeded: true)
         problem = nil
         if !needsAllFields || rows.isEmpty { _ = workspace.resolveReviewPosition(in: tab) }
+        workspace.finishSidebarOpen(from: sidebarWindow)
         workspace.loadFocusedMetadata()
         requestFields(Array(tab.visible.prefix(12).map(\.id)))
         if entering && key != nil { workspace.reviewSessions.observeServer(self) }

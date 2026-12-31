@@ -385,9 +385,15 @@ extension Workspace {
         browser.commit(resolved, origin: origin, history: history)
         revealCurrentBrowserFolder()
         trimFolderBrowserContexts()
-        if sidebarWindow == .contactSheet, let window = contactSheetWindow, permitsReviewInteraction(in: window) {
-            focusCoordinator(for: .contactSheet).returnFromFolders(in: window)
-        }
+        finishSidebarOpen(from: sidebarWindow)
+    }
+
+    func finishSidebarOpen(from role: ReviewWindow?) {
+        guard let role, let window = windowRouter.window(for: role), permitsReviewInteraction(in: window),
+              !isQuitting, commandPalette == nil else { return }
+        let coordinator = focusCoordinator(for: role)
+        guard coordinator.folderNavigation?.preserveNewerHighlight(in: self) != true, role == .contactSheet else { return }
+        coordinator.returnFromFolders(in: window)
     }
 
     private func prepareBrowserFolderMove(_ proposed: BrowserFolderMove) async throws -> BrowserFolderMove {
