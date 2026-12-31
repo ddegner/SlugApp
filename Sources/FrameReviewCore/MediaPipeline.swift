@@ -1226,7 +1226,27 @@ public actor MediaPipeline {
                 return .image(ReviewImage(decoded: image, for: request, source: provenance), fromDisk: false)
             }
             guard interested() else { return .failed(.imageUnavailable) }
-            guard let source = CGImageSourceCreateWithURL(
+            var camera: SonyHIF?
+            var hif: PhotoFile?
+            if !request.isRAW, request.url.pathExtension.lowercased() == "hif" {
+                guard let file = PhotoFile(url: request.url, kind: .raster), file.revision == request.revision,
+                      let handle = try? FileHandle(forReadingFrom: file.url) else { return .failed(.imageUnavailable) }
+                hif = file
+                camera = SonyHIF(HeaderInput(file: handle, length: UInt64(file.bytes)))
+                guard interested() else { return .failed(.imageUnavailable) }
+            }
+            if let camera, request.representation != .detail {
+                // Below 320 pixels ImageIO can switch to a differently framed
+                // Sony thumbnail. Scale the same picture used by larger tiles.
+                let size = request.decodePixelSize
+                let limit = max(ServerPreviewSize.smallThumbnail.rawValue, size)
+                if let image = camera.embedded(maximum: limit) {
+                    guard let tile = size < limit ? reduce(image, to: size) : image, hif?.isCurrent() == true
+                    else { return .failed(.imageUnavailable) }
+                    return .image(ReviewImage(decoded: tile, for: request, source: .raster), fromDisk: false)
+                }
+            }
+            guard let source = camera?.source ?? CGImageSourceCreateWithURL(
                 request.url as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary
             ), CGImageSourceGetCount(source) > 0 else {
                 if request.isRAW, request.representation != .detail, supportsRawPreviewFallback(request.url) {
@@ -1250,6 +1270,7 @@ public actor MediaPipeline {
             if let decoded = CGImageSourceCreateThumbnailAtIndex(
                 source, index, options as CFDictionary
             ) {
+                guard hif?.isCurrent() != false else { return .failed(.imageUnavailable) }
                 var image = decoded
                 var highDepthJPEG = false
                 if request.representation != .detail, !request.isRAW, decoded.bitsPerComponent > 8,
@@ -1627,6 +1648,7 @@ private final class ReviewPreviewDiskCache: @unchecked Sendable {
         if request.representation == .thumbnail || (request.isRAW && request.url.pathExtension.lowercased() == "rw2") {
             fields.append("camera-1")
         }
+        if request.url.pathExtension.lowercased() == "hif" { fields.append("sony-range-1") }
         if let decoderBuild { fields.append(decoderBuild) }
         let digest = SHA256.hash(data: Data(fields.joined(separator: "\u{0}").utf8))
         let hex = digest.map { String(format: "%02x", $0) }.joined()

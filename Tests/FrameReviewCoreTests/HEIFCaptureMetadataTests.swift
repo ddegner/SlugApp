@@ -24,6 +24,71 @@ struct HEIFCaptureMetadataTests {
         }
     }
 
+    @Test func skipsOnlyContiguousTilesBelongingToThePrimaryGrid() throws {
+        func skipped(_ offsets: [UInt64], primaryID: UInt64 = 5) throws -> Range<Int>? {
+            let primary = box("pitm", be(0) + be(primaryID, width: 2))
+            let tiles = box("dimg", Data([0, 5, 0, 4, 0, 1, 0, 2, 0, 3, 0, 4]))
+            let refs = box("iref", be(0) + tiles)
+            var entries = be(0x02000000) + be(0x4480, width: 2) + be(4)
+            for (id, start) in offsets.enumerated() {
+                entries.append(location(UInt64(id + 1), method: 0, extents: [(start, 4)]))
+            }
+            let data = box("mdat", Data(count: 32)) + box("meta", be(0) + primary + refs + box("iloc", entries))
+            return try HEIFCaptureMetadata.sonyGrid(in: BMFFCaptureReader(file: MetadataBuffer(bytes: data)))
+        }
+        #expect(try skipped([12, 16, 20, 24]) == 12..<28)
+        #expect(try skipped([12, 16, 20, 24], primaryID: 6) == nil)
+        #expect(try skipped([12, 16, 21, 25]) == nil)
+        #expect(try skipped([12, 16, 19, 23]) == nil)
+        #expect(try skipped([28, 32, 36, 40]) == nil)
+    }
+
+    @Test func sonyHIFKeepsTheLinkedPictureOrientedAndSeparateFromInspection() async throws {
+        let directory = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let fixture = URL(filePath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .appending(path: "SlugWorkerTests/Fixtures/LinkedPreview.HIF")
+        let original = try Data(contentsOf: fixture)
+        let url = directory.appending(path: "Pair.HIF")
+        try original.write(to: url)
+        try Data("Unreadable".utf8).write(to: directory.appending(path: "Pair.ARW"))
+        let group = try #require(try PhotoLibrary.currentCapture(containing: url))
+        let file = try #require(group.raster)
+        #expect(group.isPair && file.url == url)
+        let media = MediaPipeline()
+        func request(_ kind: ReviewImageRepresentation, _ size: Int) -> ReviewImageRequest {
+            ReviewImageRequest(url: url, revision: file.revision, isRAW: false, representation: kind, maximumPixelSize: size)
+        }
+        for (kind, pixels, expected) in [(ReviewImageRepresentation.thumbnail, 192, 192), (.thumbnail, 384, 384),
+                                         (.browsingFit, 2048, 1280), (.fit, 1280, 1280)] {
+            let result = try await media.image(for: request(kind, pixels), priority: .preview)
+            #expect(result.source == .raster && !result.isNativeResolution)
+            #expect(result.image.width == 3 * expected / 4 && result.image.height == expected)
+            // Dimensions alone cannot catch a failed decode that returned a black frame.
+            let space = try #require(CGColorSpace(name: CGColorSpace.sRGB))
+            let context = try #require(CGContext(data: nil, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
+                space: space, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+            context.draw(result.image, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+            let rgb = try #require(context.data).assumingMemoryBound(to: UInt8.self)
+            for (index, expected) in [148, 105, 59].enumerated() {
+                #expect(abs(Int(rgb[index]) - expected) <= 4)
+            }
+        }
+        #expect(media.peekCachedImage(for: request(.detail, 2048)) == nil)
+        #expect(media.peekCachedImage(for: request(.fit, 2048)) == nil)
+        #expect(try Data(contentsOf: url) == original)
+        // A matching camera name alone is insufficient to change the color range.
+        var other = original
+        let color = try #require(other.range(of: Data("nclx".utf8)))
+        other[color.upperBound + 6] = 0x80
+        try other.write(to: url)
+        let handle = try FileHandle(forReadingFrom: url)
+        #expect(SonyHIF(HeaderInput(file: handle, length: UInt64(other.count))) == nil)
+        await #expect(throws: ReviewMediaError.self) {
+            try await MediaPipeline().image(for: request(.thumbnail, 512), priority: .preview)
+        }
+    }
+
     @Test func pairedHIFReadsBothImagesAndSavesOneSharedSidecar() async throws {
         let directory = try temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }

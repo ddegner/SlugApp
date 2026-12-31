@@ -8,19 +8,6 @@ import ImageIO
 import UniformTypeIdentifiers
 #endif
 
-/// The first contact sheet needs only metadata ranges, even for a 60 MB camera original.
-struct HeaderInput: RandomAccessByteSource {
-    let file: FileHandle
-    let length: UInt64
-    func read(_ bounds: Range<UInt64>) throws -> Data {
-        guard bounds.upperBound <= length, bounds.count <= 16 << 20 else { throw XMPStoreError.tooLarge }
-        try file.seek(toOffset: bounds.lowerBound)
-        let data = try file.read(upToCount: bounds.count) ?? Data()
-        guard data.count == bounds.count else { throw XMPStoreError.sourceChanged }
-        return data
-    }
-}
-
 extension DirectoryReading {
     func camera(_ photo: RemotePhoto, preferJPEG: Bool) throws -> RemoteCameraFacts {
         guard let primary = photo.files.first else { throw XMPStoreError.sourceChanged }
@@ -82,9 +69,24 @@ extension DirectoryReading {
         for file in candidates where file.bytes > 0 && file.bytes <= SlugWire.maximumPreviewSourceBytes {
             // Two small camera previews can run together. Keep full rasters
             // and RAW development within the same single large-image budget.
-            #if os(Linux)
             if file.suffix == "hif", let handle = try? openFile(file) {
                 let source = HeaderInput(file: handle, length: UInt64(file.bytes))
+                #if os(macOS)
+                if let camera = SonyHIF(source) {
+                    let image: Data?
+                    if let preview = camera.embedded(maximum: size) {
+                        image = jpeg(preview)
+                    } else {
+                        image = heavy.withLock { _ in
+                            guard let source = camera.source else { return renderFile(file) }
+                            return render(source, index: CGImageSourceGetPrimaryImageIndex(source), fromPrimary: true)
+                        }
+                    }
+                    guard (try? info(file.name)?.revision) == file.revision else { return nil }
+                    if let image { return image }
+                    continue
+                }
+                #else
                 if let camera = try? CameraHeader.read(source, suffix: file.suffix),
                    camera.make == "SONY", camera.model == "ILCE-7RM5" {
                     func render(_ header: Data) -> Data? {
@@ -101,8 +103,8 @@ extension DirectoryReading {
                        let image = render(header) { return image }
                     if let image = heavy.withLock({ _ in render(Data()) }) { return image }
                 }
+                #endif
             }
-            #endif
             let smallJPEG = file.bytes <= 32 << 20 && MediaFileKind.isJPEGExtension(file.suffix)
             let image = smallJPEG ? renderFile(file) : heavy.withLock { _ in renderFile(file) }
             if let image { return image }
@@ -112,26 +114,14 @@ extension DirectoryReading {
         func renderFile(_ file: RemoteFile) -> Data? {
             guard let input = try? contents(file, limit: SlugWire.maximumPreviewSourceBytes) else { return nil }
             #if os(macOS)
-            // A camera's 160px EXIF thumbnail is insufficient for a raster Fit preview.
-            let sourceOption = file.kind == .raster && !rendition.isThumbnail
-                ? kCGImageSourceCreateThumbnailFromImageAlways : kCGImageSourceCreateThumbnailFromImageIfAbsent
-            let options = [sourceOption: true,
-                           kCGImageSourceCreateThumbnailWithTransform: true,
-                           kCGImageSourceThumbnailMaxPixelSize: size] as CFDictionary
             // A byte stream loses the extension that ImageIO uses to select
             // its RAW reader. Sony ARW can otherwise appear as a zero-frame TIFF.
             var hint: CFDictionary?
             if file.kind == .raw, let type = UTType(filenameExtension: file.suffix) {
                 hint = [kCGImageSourceTypeIdentifierHint: type.identifier] as CFDictionary
             }
-            let output = NSMutableData()
-            guard let source = CGImageSourceCreateWithData(input as CFData, hint),
-                  let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options),
-                  let destination = CGImageDestinationCreateWithData(output, UTType.jpeg.identifier as CFString, 1, nil)
-            else { return nil }
-            CGImageDestinationAddImage(destination, image,
-                [kCGImageDestinationLossyCompressionQuality: Double(quality) / 100] as CFDictionary)
-            if CGImageDestinationFinalize(destination) { return output as Data }
+            guard let source = CGImageSourceCreateWithData(input as CFData, hint) else { return nil }
+            return render(source, fromPrimary: file.kind == .raster && !rendition.isThumbnail)
             #else
             func render(_ range: Range<Int>, orientation: Int = 0) -> Data? {
                 encodedPreview { output, count in
@@ -144,9 +134,31 @@ extension DirectoryReading {
             if let image = render(input.indices) { return image }
             if file.suffix == "arw", let jpeg = SonyARWXMPLayout.cameraJPEG(in: input),
                let image = render(jpeg.range, orientation: jpeg.orientation) { return image }
-            #endif
             return nil
+            #endif
         }
+
+        #if os(macOS)
+        func render(_ source: CGImageSource, index: Int = 0, fromPrimary: Bool) -> Data? {
+            // A camera's 160px EXIF thumbnail is insufficient for a raster Fit preview.
+            let sourceOption = fromPrimary
+                ? kCGImageSourceCreateThumbnailFromImageAlways : kCGImageSourceCreateThumbnailFromImageIfAbsent
+            let options = [sourceOption: true,
+                           kCGImageSourceCreateThumbnailWithTransform: true,
+                           kCGImageSourceThumbnailMaxPixelSize: size] as CFDictionary
+            guard let image = CGImageSourceCreateThumbnailAtIndex(source, index, options) else { return nil }
+            return jpeg(image)
+        }
+
+        func jpeg(_ image: CGImage) -> Data? {
+            let output = NSMutableData()
+            guard let destination = CGImageDestinationCreateWithData(output, UTType.jpeg.identifier as CFString, 1, nil)
+            else { return nil }
+            CGImageDestinationAddImage(destination, image,
+                [kCGImageDestinationLossyCompressionQuality: Double(quality) / 100] as CFDictionary)
+            return CGImageDestinationFinalize(destination) ? output as Data : nil
+        }
+        #endif
     }
 
     #if os(Linux)

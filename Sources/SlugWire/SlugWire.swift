@@ -43,7 +43,7 @@ public enum SlugWire {
     #if os(Linux)
     public static let renderer = "fit-srgb-6"
     #else
-    public static let renderer = "fit-srgb-3"
+    public static let renderer = "fit-srgb-7"
     #endif
     public static let maxEditCount = 2_000
     public static let fieldBatch = 32

@@ -18,29 +18,13 @@ extension SlugWorkerTests {
         // A synthetic 10-bit HEVC color field with a Sony-style full-range
         // bitstream, limited-range container, padded thumbnail and 90° rotation.
         // Neither the primary payload nor the paired RAW contains usable pixels.
-        let hif = try XCTUnwrap(Data(base64Encoded: """
-            AAAAGGZ0eXBoZWl4AAAAAGhlaXhtaWYxAAAB6G1ldGEAAAAAAAAAIWhkbHIAAAAAAAAAAHBpY3QAAAAAAAAAAAAAAAAAAAAADnBp
-            dG0AAAAAAAEAAABNaWluZgAAAAAAAwAAABVpbmZlAgAAAAABAABodmMxAAAAABVpbmZlAgAAAAACAABodmMxAAAAABVpbmZlAgAA
-            AAADAABFeGlmAAAAAChpcmVmAAAAAAAAAA50aG1iAAIAAQABAAAADmNkc2MAAwABAAEAAAD+aXBycAAAANZpcGNvAAAACWlyb3QB
-            AAAAE2NvbHJuY2x4AAEADQAFAAAAABBwaXhpAAAAAAMKCgoAAAB6aHZjQwEECAAAAJ0IAAAAAHjwAPz++voAAA8DoAABABdAAQwB
-            //8ECAAAAwCdCAAAAwAAeJWYCaEAAQAuQgEBBAgAAAMAnQgAAAMAAHiwAuCAEQTZZWaSTK8BbgIaCggAAAMACAAAAwAIQKIAAQAH
-            RAHBcrRiQAAAABRpc3BlAAAAAAAAIQAAABjAAAAAFGlzcGUAAAAAAAAFoAAABDgAAAAgaXBtYQAAAAAAAAACAAEFBYQDAoEAAgUG
-            hAMCgQAAADppbG9jAAAAAEQAAAMAAQAAAAEAAAIIAAAABAACAAAAAQAAAgwAAAHXAAMAAAABAAAD4wAAADkAAAIcbWRhdAAAAAAA
-            AAHTKAGvCMImxecbaYXXXXXXWWWWgKR4xD/9Mt//rzYw5fmH3PRXKNIm5X/mOAEGBUhlAAADAAADAAADAAADAAADAAADACLgpPV8
-            cAIAC6CnAAADAAADAAADAAADAAADAAADAAASMJMC5C2AAAADAAADAAADAAADAAADAAADAAADAHFAhwAAAwAAAwAAAwAAAwAAAwAA
-            AwAAAwAAAwBFwAAAAwAAAwAAAwAAAwAAAwAAAwAAAwAAAwCdgAAAAwAAAwAAAwAAAwAAAwAAAwAAAwAAKOAAAAMAAAMAAAMAAAMA
-            AAMAAAMAAAMAAiIAAAMAAAMAAAMAAAMAAAMAAAMAAAMACsgAAAMAAAMAAAMAAAMAAAMAAAMAAAMAKGAAAAMAAAMAAAMAAAMAAAMA
-            AAMAAAMAR8AAAAMAAAMAAAMAAAMAAAMAAAMAAAMAf4AAAAMAAAMAAAMAAAMAAAMAAAMAAAMAyYAAAAMAAAMAAAMAAAMAAAMAAAMA
-            AAMBLwAAAwAAAwAAAwAAAwAAAwAAAwAAAwHTAAADAAADAAADAAADAAADAAADAAADAnoAAAMAAAMAAAMAAAMAAAMAAAMAAAMDjgAA
-            AwAAAwAAAwAAAwAAAwAAAwAABMwAAAAATU0AKgAAAAgAAgEPAAIAAAAFAAAAJgEQAAIAAAAKAAAAKwAAAABTT05ZAElMQ0UtN1JN
-            NQA=
-            """, options: .ignoreUnknownCharacters))
+        let url = URL(filePath: #filePath).deletingLastPathComponent().appending(path: "Fixtures/LinkedPreview.HIF")
+        let hif = try Data(contentsOf: url)
         let source = MetadataBuffer(bytes: hif)
         let camera = try CameraHeader.read(source, suffix: "hif")
         XCTAssertEqual(camera.make, "SONY")
         XCTAssertEqual(camera.model, "ILCE-7RM5")
         XCTAssertNotNil(try HEIFCaptureMetadata.sonyPreviewHeader(in: source))
-        #if os(Linux)
         try fixture { root, _, worker in
             let url = root.appendingPathComponent("A.HIF")
             try hif.write(to: url)
@@ -50,9 +34,10 @@ extension SlugWorkerTests {
                 XCTAssertEqual(image.width, 3 * size / 4)
                 XCTAssertEqual(image.height, size)
             }
+            // A thumbnail can never supply the settled 2,048-pixel request.
+            XCTAssertNil(try rendition(worker, size: 2048))
             XCTAssertEqual(try Data(contentsOf: url), hif)
         }
-        #endif
     }
 
     #if os(Linux)

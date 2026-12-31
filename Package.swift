@@ -59,7 +59,8 @@ let package = Package(
         .target(name: "SlugServerAdmin", dependencies: ["SlugWire"]),
         .executableTarget(name: "SlugServerCLI", dependencies: ["SlugServerAdmin", "SlugWire", "CSlugBuild"]),
         .executableTarget(name: "SlugServer", dependencies: ["SlugWorker", "SlugWire"]),
-        .testTarget(name: "SlugWorkerTests", dependencies: ["SlugServerAdmin", "SlugWorker", "SlugWire", "FrameReviewMetadata"]),
+        .testTarget(name: "SlugWorkerTests", dependencies: ["SlugServerAdmin", "SlugWorker", "SlugWire", "FrameReviewMetadata"],
+                    exclude: ["Fixtures"]),
     ],
     swiftLanguageModes: [.v6],
     cxxLanguageStandard: .cxx17

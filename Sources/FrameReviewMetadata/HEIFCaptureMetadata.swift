@@ -20,11 +20,9 @@ package enum HEIFCaptureMetadata {
         return data.subdata(in: start..<data.count)
     }
 
-    /// These Sony previews describe their active picture in ispe, omitting
-    /// the coded right and bottom padding. Present the true encoded dimensions
-    /// to libheif in a private prefix. Its strict bitstream check still applies.
-    package static func sonyPreviewHeader(in source: any RandomAccessByteSource) throws -> Data? {
-        let reader = BMFFCaptureReader(file: source)
+    /// The camera's property table precedes the image data. Keep the two
+    /// platform decoders on the same bounded, unambiguous table.
+    static func sonyProperties(in reader: BMFFCaptureReader) throws -> MetadataBoxes.Box? {
         let boxes = try reader.boxes(in: 0..<reader.length)
         guard let meta = try unique("meta", in: boxes), meta.payload.count >= 4,
               try prefix(4, of: meta, in: reader) == Data(repeating: 0, count: 4) else { return nil }
@@ -32,6 +30,50 @@ package enum HEIFCaptureMetadata {
         guard let iprp = try unique("iprp", in: children),
               let ipco = try unique("ipco", in: reader.boxes(in: iprp.payload)),
               ipco.payload.upperBound <= 64 * 1024 else { return nil }
+        return ipco
+    }
+
+    /// Skip only the contiguous, in-file tiles of the primary grid. Leave
+    /// the original offsets intact so ImageIO still resolves the thumbnail.
+    static func sonyGrid(in reader: BMFFCaptureReader) throws -> Range<Int>? {
+        let boxes = try reader.boxes(in: 0..<reader.length)
+        guard let meta = try unique("meta", in: boxes), meta.payload.count >= 4,
+              let data = try unique("mdat", in: boxes) else { return nil }
+        let children = try reader.boxes(in: (meta.payload.lowerBound + 4)..<meta.payload.upperBound)
+        guard let primary = try unique("pitm", in: children),
+              let references = try unique("iref", in: children),
+              let locations = try unique("iloc", in: children), locations.payload.count <= 4096,
+              try prefix(4, of: references, in: reader) == Data(repeating: 0, count: 4),
+              let grid = try unique("dimg", in: reader.boxes(
+                  in: (references.payload.lowerBound + 4)..<references.payload.upperBound
+              )) else { return nil }
+        var item = Cursor(try smallPayload(of: primary, in: reader, maximum: 6))
+        var tiles = Cursor(try smallPayload(of: grid, in: reader, maximum: 22))
+        guard try item.version() == 0, try item.read(2) == tiles.read(2) else { return nil }
+        let count = try tiles.read(2)
+        guard count == 4 || count == 9, tiles.remaining == 2 * Int(count) else { return nil }
+        var start: UInt64?
+        var end: UInt64?
+        for _ in 0..<count {
+            guard let tile = try location(of: tiles.read(2), locations, in: reader),
+                  tile.constructionMethod == 0, tile.dataReference == 0, tile.baseOffset == 0,
+                  tile.extents.count == 1, let extent = tile.extents.first,
+                  data.payload.contains(extent.offset), extent.length > 0,
+                  extent.length <= data.payload.upperBound - extent.offset, end == nil || extent.offset == end
+            else { return nil }
+            start = start ?? extent.offset
+            end = extent.offset + extent.length
+        }
+        guard let start, let end else { return nil }
+        return Int(start)..<Int(end)
+    }
+
+    /// These Sony previews describe their active picture in ispe, omitting
+    /// the coded right and bottom padding. Present the true encoded dimensions
+    /// to libheif in a private prefix. Its strict bitstream check still applies.
+    package static func sonyPreviewHeader(in source: any RandomAccessByteSource) throws -> Data? {
+        let reader = BMFFCaptureReader(file: source)
+        guard let ipco = try sonyProperties(in: reader) else { return nil }
         // Require one unambiguous property. The decoder independently follows
         // only thumbnails attached to the selected primary.
         func ispe(_ width: UInt32, _ height: UInt32) -> Data {

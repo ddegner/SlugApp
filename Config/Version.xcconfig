@@ -1,6 +1,6 @@
 // The app, RAW preview service and both server workers ship together.
-MARKETING_VERSION = 0.7.15
-CURRENT_PROJECT_VERSION = 106
+MARKETING_VERSION = 0.7.16
+CURRENT_PROJECT_VERSION = 107
 
 // The app bundle and About panel use this copy.
 APP_DISPLAY_NAME = Slug:
