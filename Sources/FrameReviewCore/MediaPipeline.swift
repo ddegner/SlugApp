@@ -1252,6 +1252,10 @@ public actor MediaPipeline {
             if let decoded = CGImageSourceCreateThumbnailAtIndex(
                 source, index, options as CFDictionary
             ) {
+                // A truncated HIF can report a complete CGImage but no pixels.
+                if request.url.pathExtension.lowercased() == "hif", decoded.dataProvider?.data == nil {
+                    return .failed(.imageUnavailable)
+                }
                 var image = decoded
                 var highDepthJPEG = false
                 if request.representation != .detail, !request.isRAW, decoded.bitsPerComponent > 8,
