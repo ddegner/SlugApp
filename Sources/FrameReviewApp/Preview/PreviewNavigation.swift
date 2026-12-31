@@ -36,7 +36,7 @@ extension Workspace {
         let stepsInFit = tab.previewMode == .preview && session.magnification == .fit && session.candidate.gestureZoom == nil
         session.updateFitNavigation(stepsInFit ? current.map { PreviewMarkTarget(tab: tab, capture: $0) } : nil)
         session.candidateLoader.accept(current, in: tab, using: media,
-                                       isSteppingFit: stepsInFit && session.isSteppingFit)
+                                       fitMode: session.fitMode(for: tab.lease, allowsBrowsing: stepsInFit))
         if tab.mode != .compare, session.magnification == .fit, session.candidate.gestureZoom == nil,
            let current, let frame = session.candidateLoader.rendered {
             previewPresentation.surface?.showCachedFit(frame, for: current, in: tab)

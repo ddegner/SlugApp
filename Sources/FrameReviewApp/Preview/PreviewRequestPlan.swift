@@ -23,9 +23,22 @@ struct PreviewRenditionDemand: Equatable {
     var fitPixels = ReviewImageRequest.maximumCameraPreviewPixels
     var prefersPairedJPEG = true
     var wantsOriginal = false
+    var fitMode: PreviewFitMode = .full
+}
+
+enum PreviewFitMode {
+    case full, browsing, progressive
+
+    func interimFit(for request: ReviewImageRequest) -> ReviewImageRequest? {
+        guard self == .progressive, request.representation == .fit else { return nil }
+        let smaller = PreviewRequestPlan.browsingFit(for: request)
+        return smaller == request ? nil : smaller
+    }
 }
 
 struct PreviewRequestPlan: Equatable {
+    static let remoteFitDelay = Duration.milliseconds(750)
+
     static let quickPixels = ServerPreviewSize.smallThumbnail.rawValue
     static let originalDetailPixels = 8192
     let primary: ReviewImageRequest
@@ -48,7 +61,11 @@ struct PreviewRequestPlan: Equatable {
         fit = reviewRequest(capture, representation: .fit, pixels: demand.fitPixels,
                             pairedJPEG: demand.prefersPairedJPEG)
         quick = Self.quickRequest(for: capture, pairedJPEG: demand.prefersPairedJPEG)
-        primary = demand.wantsOriginal ? knownOriginal ?? fit : fit
+        if demand.fitMode == .browsing {
+            primary = Self.browsingFit(for: fit)
+        } else {
+            primary = demand.wantsOriginal ? knownOriginal ?? fit : fit
+        }
     }
 
     static func canReuse(

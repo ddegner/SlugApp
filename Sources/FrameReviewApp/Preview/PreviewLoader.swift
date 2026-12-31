@@ -49,22 +49,22 @@ final class PreviewLoader {
     }
 
     /// Called by the model at navigation commitment, before SwiftUI constructs the next body.
-    func accept(_ capture: PhotoCapture?, in tab: ReviewTab, using media: MediaPipeline, isSteppingFit: Bool = false) {
+    func accept(_ capture: PhotoCapture?, in tab: ReviewTab, using media: MediaPipeline, fitMode: PreviewFitMode = .full) {
         guard let capture else { suspend(); return }
         let next = Target(image: capture.imageIdentity, tabID: tab.id, lease: ObjectIdentifier(tab.lease),
                           navigation: tab.navigationGeneration, traceID: tab.navigationTraceID)
         guard target != next else { return }
         setTarget(next, lease: tab.lease)
+        demand.fitMode = fitMode
         var original: ReviewImageRequest?
         if demand.wantsOriginal {
             let detail = PreviewRequestPlan.detailRequest(for: capture)
             original = PreviewRequestPlan.cachedOriginal(for: detail, in: media)
         }
         let plan = PreviewRequestPlan(capture: capture, demand: demand, knownOriginal: original)
-        let request = isSteppingFit ? PreviewRequestPlan.browsingFit(for: plan.fit) : plan.primary
         ReviewTrace.$interaction.withValue(next.traceID) {
-            load(request, quick: plan.quick, using: media, priority: .preview,
-                 cachedFit: isSteppingFit ? plan.fit : nil)
+            load(plan.primary, quick: plan.quick, using: media, priority: .preview,
+                 cachedFit: fitMode == .browsing ? plan.fit : nil)
         }
     }
 
@@ -75,6 +75,8 @@ final class PreviewLoader {
         let image = capture.imageIdentity
         guard tab.byID[capture.id]?.imageIdentity == image,
               (isReference ? tab.pinned : tab.previewFocused)?.imageIdentity == image else { return }
+        // Compare and inspection should never inherit a pending Fit delay.
+        if self.demand.fitMode == .progressive && demand.fitMode != .progressive { cancelWork() }
         self.demand = demand
         let leaseID = ObjectIdentifier(tab.lease)
         if target?.image != image || target?.lease != leaseID || target?.tabID != tab.id {
@@ -115,9 +117,28 @@ final class PreviewLoader {
             primary = request
             failure = nil
             if !alreadyLoaded && cached == nil {
+                let interim = demand.fitMode.interimFit(for: request)
+                if let interim, let image = media.peekCachedImage(for: interim) {
+                    publishRendered(PreviewLoadedFrame(captureID: target.captureID, request: interim,
+                                                       image: image, leaseID: target.lease))
+                }
                 primaryWork = Task(priority: .userInitiated) { [weak self] in
                     defer { withExtendedLifetime(lease) {} }
                     do {
+                        // Start the pause with useful pixels on screen. Moving on cancels
+                        // this task. A missing browsing image goes straight to full Fit.
+                        if let interim {
+                            if self?.rendered?.request != interim,
+                               let image = try? await media.image(for: interim, priority: priority) {
+                                guard !Task.isCancelled, self?.target == target, self?.generation == stamp else { return }
+                                self?.publishRendered(PreviewLoadedFrame(captureID: target.captureID, request: interim,
+                                                                       image: image, leaseID: target.lease))
+                            }
+                            if self?.rendered?.request == interim, media.peekCachedImage(for: request) == nil {
+                                try await Task.sleep(for: PreviewRequestPlan.remoteFitDelay)
+                            }
+                        }
+                        try Task.checkCancellation()
                         let image = try await media.image(for: request, priority: priority)
                         guard let self, !Task.isCancelled, self.target == target, generation == stamp,
                               primary == request else { return }

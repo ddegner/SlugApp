@@ -815,18 +815,14 @@ private struct PreviewPane: View {
         let quick: ReviewImageRequest?
         let active: Bool
         let isHidden: Bool
-        let fitPixels: Int
-        let prefersPairedJPEG: Bool
-        let wantsOriginal: Bool
+        let demand: PreviewRenditionDemand
         let allowsBrowsingFit: Bool
 
         static func == (lhs: Self, rhs: Self) -> Bool {
             lhs.capture?.imageIdentity == rhs.capture?.imageIdentity
                 && lhs.request == rhs.request && lhs.quick == rhs.quick
                 && lhs.active == rhs.active && lhs.isHidden == rhs.isHidden
-                && lhs.fitPixels == rhs.fitPixels
-                && lhs.prefersPairedJPEG == rhs.prefersPairedJPEG
-                && lhs.wantsOriginal == rhs.wantsOriginal
+                && lhs.demand == rhs.demand
                 && lhs.allowsBrowsingFit == rhs.allowsBrowsingFit
         }
     }
@@ -938,15 +934,10 @@ private struct PreviewPane: View {
             let measuredPixels = PreviewRendition.fitPixels(for: geometry.size, displayScale: backingScale)
             let fitBucket = fitPixels ?? measuredPixels
             let pairedJPEG = workspace.preferences.preferPairedJPEG
-            let fitRequest = capture.map {
-                reviewRequest($0, representation: .fit, pixels: fitBucket, pairedJPEG: pairedJPEG)
-            }
             let detailWork = ScopedWork(
                 request: capture.map { PreviewRequestPlan.detailRequest(for: $0) }, lease: ObjectIdentifier(lease))
             let inspecting = (magnification.inspectsPixels || isInteracting) && detailWork.request != nil
             let allowsBrowsingFit = navigation?.mode == .preview && magnification == .fit && !isInteracting
-            let isSteppingFit = allowsBrowsingFit && session.isSteppingFit
-            let browsingFit = allowsBrowsingFit ? fitRequest.map(PreviewRequestPlan.browsingFit(for:)) : nil
             let inspectionWork = ScopedWork(
                 request: isHidden || (magnification == .fit && !isInteracting) || !workspace.previewPresentation.isActive
                     ? nil : detailWork.request, lease: detailWork.lease)
@@ -968,8 +959,12 @@ private struct PreviewPane: View {
             let bounded =
                 inspecting && !wantsOriginal && (detailPixels ?? 0) > fitBucket
                 ? capture.map { PreviewRequestPlan.detailRequest(for: $0, pixels: detailPixels ?? fitBucket) } : nil
-            let currentFit = isSteppingFit ? browsingFit : fitRequest
-            let planned = prepared ?? bounded ?? currentFit
+            let demand = PreviewRenditionDemand(fitPixels: fitBucket, prefersPairedJPEG: pairedJPEG,
+                wantsOriginal: wantsOriginal, fitMode: session.fitMode(for: lease, allowsBrowsing: allowsBrowsingFit))
+            let plan = capture.map { PreviewRequestPlan(capture: $0, demand: demand, knownOriginal: prepared) }
+            let fitRequest = plan?.fit
+            let browsingFit = allowsBrowsingFit ? fitRequest.map(PreviewRequestPlan.browsingFit(for:)) : nil
+            let planned = bounded ?? plan?.primary
             let retained = capture.flatMap { capture in
                 rendered.flatMap { $0.belongs(to: capture) && $0.leaseID == ObjectIdentifier(lease) ? $0 : nil }
             }
@@ -1005,9 +1000,7 @@ private struct PreviewPane: View {
                 (exact ?? fullFallback ?? retained?.image) == nil
                 ? (alternate ?? browsingFit).flatMap { workspace.media.peekCachedImage(for: $0) }
                 : nil
-            let quickRequest = capture.map {
-                PreviewRequestPlan.quickRequest(for: $0, pairedJPEG: pairedJPEG)
-            }
+            let quickRequest = plan?.quick
             let nearbyKey =
                 acceptsKeys && workspace.previewPresentation.isActive
                 ? quickRequest.flatMap { lookaheadKey(for: $0, pairedJPEG: pairedJPEG) } : nil
@@ -1156,9 +1149,8 @@ private struct PreviewPane: View {
             }
             .onChange(of: LoadDemand(
                 capture: capture, request: request, quick: quickWork.request,
-                active: workspace.previewPresentation.isActive, isHidden: isHidden, fitPixels: fitBucket,
-                prefersPairedJPEG: pairedJPEG, wantsOriginal: wantsOriginal,
-                allowsBrowsingFit: allowsBrowsingFit), initial: true) { _, work in
+                active: workspace.previewPresentation.isActive, isHidden: isHidden,
+                demand: demand, allowsBrowsingFit: allowsBrowsingFit), initial: true) { _, work in
                 guard work.active, let capture = work.capture, let request = work.request,
                       let tab = workspace.activeTab, tab.lease === lease else {
                     if acceptsKeys { session.updateFitNavigation(nil) }
@@ -1169,9 +1161,7 @@ private struct PreviewPane: View {
                 if acceptsKeys, tab.previewFocused == capture {
                     session.updateFitNavigation(work.allowsBrowsingFit ? PreviewMarkTarget(tab: tab, capture: capture) : nil)
                 }
-                loader.configure(capture: capture, in: tab,
-                                 demand: PreviewRenditionDemand(fitPixels: work.fitPixels,
-                                     prefersPairedJPEG: work.prefersPairedJPEG, wantsOriginal: work.wantsOriginal),
+                loader.configure(capture: capture, in: tab, demand: work.demand,
                                  request: request, quick: work.quick, using: workspace.media,
                                  priority: acceptsKeys ? .preview : .visible, isReference: !acceptsKeys)
             }

@@ -138,6 +138,13 @@ final class PreviewSession {
 
     static let fitSettleDelay = Duration.milliseconds(180)
 
+    // Keep keyboard repeat, filmstrip and metadata timing independent of a server decode.
+    func fitMode(for lease: FolderLease, allowsBrowsing: Bool) -> PreviewFitMode {
+        guard allowsBrowsing else { return .full }
+        if lease.url.scheme == "slug" { return .progressive }
+        return isSteppingFit ? .browsing : .full
+    }
+
     func updateFitNavigation(_ target: PreviewMarkTarget?) {
         if target == nil { navigationKeys.end() }
         guard fitNavigationTarget != target else { return }

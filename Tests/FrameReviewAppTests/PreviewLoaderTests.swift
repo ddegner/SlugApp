@@ -39,7 +39,7 @@ struct PreviewLoaderTests {
         tab.choose(first.id, extending: false, toggling: false)
         loader.accept(first, in: tab, using: media)
         tab.choose(last.id, extending: false, toggling: false)
-        loader.accept(last, in: tab, using: media, isSteppingFit: true)
+        loader.accept(last, in: tab, using: media, fitMode: .browsing)
         // A cached full Fit is immediate even when this capture's browsing rendition is cold.
         #expect(loader.rendered?.captureID == last.id)
         #expect(loader.rendered?.request == lastPlan.fit)

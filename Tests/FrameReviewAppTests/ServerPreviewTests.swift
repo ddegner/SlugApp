@@ -56,7 +56,7 @@ extension ServerSessionTests {
             let lead = first == 2048 ? fit : first == 512 ? sheet : strip
             // Hold one transfer in flight before mounting the other views. Let
             // the production queue choose the next request with no reordering.
-            await session.holdPreviews([384, 512, 2048])
+            await session.holdPreviews([384, 512, 1280, 2048])
             let work = Task { try await media.image(for: lead, priority: .visible) }
             defer { work.cancel() }
             let deadline = ContinuousClock.now + .seconds(5)
@@ -85,7 +85,7 @@ extension ServerSessionTests {
             }
             #expect(viewer.image == nil && tile.thumbnailImage == nil)
             let bounds = viewer.surface?.bounds.size
-            await session.holdPreviews(Set([384, 512, 2048]).subtracting([first]))
+            await session.holdPreviews(Set([384, 512, 1280, 2048]).subtracting([first]))
             let early = try await work.value
             try await eventually {
                 host.layoutSubtreeIfNeeded()
@@ -114,7 +114,7 @@ extension ServerSessionTests {
             #expect(tab.focus == photo.id && tab.selection == selection)
             #expect(media.peekCachedImage(for: detail) == nil)
             #expect(await session.downloads.isEmpty)
-            let expected = first == 2048 ? [2048] : [first, 2048]
+            let expected = first == 2048 ? [2048] : [first, 1280, 2048]
             if paired {
                 // Eye detection needs the primary crop after the developed Fit settles.
                 // Wait for it so this check also catches accidental cross-source reuse.
@@ -385,6 +385,91 @@ extension ServerSessionTests {
             _ = try await busy.value
             #expect(try await different.value?.pixelHeight == 1280)
             #expect(await session.previews == [2048, 1280, 1280])
+        }
+    }
+
+    @Test func remoteFitWaitsForVisiblePixelsAndOnlyUpgradesTheCurrentPhoto() async throws {
+        try await fixture(count: 2) { _, workspace, session, server in
+            let tab = server.tab, media = workspace.media
+            let first = tab.visible[0], last = tab.visible[1]
+            let loader = PreviewLoader()
+            defer { loader.suspend() }
+            tab.mode = .preview
+            let demand = PreviewRenditionDemand(fitMode: .progressive)
+            @MainActor func show(_ photo: PhotoCapture) {
+                tab.inspect(photo.id, in: .preview)
+                let plan = PreviewRequestPlan(capture: photo, demand: demand)
+                loader.configure(capture: photo, in: tab, demand: demand, request: plan.primary, quick: nil,
+                                 using: media, priority: .preview, isReference: false)
+            }
+            await session.renderPreviews(using: media, withCache: true)
+            await session.holdPreviews([1280])
+            show(first)
+            try await waitForPreview { await session.previews == [1280] }
+            // Even a reply slower than the whole pause must get a chance to display.
+            try await Task.sleep(for: PreviewRequestPlan.remoteFitDelay + .milliseconds(20))
+            await session.holdPreviews([])
+            try await eventually { loader.rendered?.request.representation == .browsingFit }
+            try await Task.sleep(for: .milliseconds(220))
+            #expect(await session.previews == [1280])
+            show(last)
+            try await eventually { loader.rendered?.belongs(to: last) == true }
+            #expect(loader.rendered?.request.representation == .browsingFit)
+            try await eventually { loader.rendered?.request.representation == .fit }
+            #expect(loader.rendered?.belongs(to: last) == true)
+            #expect(await session.previews == [1280, 1280, 2048])
+            let lastID = try #require(server.rows[last.id]?.id)
+            #expect(await session.previewGroups.last == [lastID])
+
+            // A reverse step reuses either size synchronously at keyboard commit.
+            tab.inspect(first.id, in: .preview)
+            loader.accept(first, in: tab, using: media, fitMode: .progressive)
+            #expect(loader.rendered?.request.representation == .browsingFit)
+            tab.inspect(last.id, in: .preview)
+            loader.accept(last, in: tab, using: media, fitMode: .progressive)
+            #expect(loader.rendered?.request.representation == .fit)
+            #expect(await session.previews == [1280, 1280, 2048])
+        }
+    }
+
+    @Test func remoteFitReusesFullDiskImageWithoutRequestingSmallerPixels() async throws {
+        try await fixture { _, workspace, session, server in
+            let media = workspace.media
+            let photo = try #require(server.tab.focused)
+            await session.renderPreviews(using: media, withCache: true)
+            let fit = PreviewRequestPlan(capture: photo, demand: .init()).fit
+            _ = try await media.image(for: fit, priority: .preview)
+            try await waitForPreview { media.pendingServerWrites == 0 }
+            await media.discardDecodedImages()
+            #expect(media.peekCachedImage(for: fit) == nil)
+            let small = PreviewRequestPlan.browsingFit(for: fit)
+            let image = try await media.image(for: small, priority: .preview)
+            #expect(await session.previews == [2048])
+            #expect(media.peekCachedImage(for: fit)?.image === image.image)
+            #expect(media.peekCachedImage(for: small) == nil)
+        }
+    }
+
+    @Test func directFitDoesNotWaitForPendingRemoteRefinement() async throws {
+        try await fixture { _, workspace, session, server in
+            let tab = server.tab, media = workspace.media
+            let photo = try #require(tab.focused)
+            tab.mode = .preview
+            await session.renderPreviews(using: media, withCache: true)
+            let loader = PreviewLoader()
+            defer { loader.suspend() }
+            let fit = PreviewRequestPlan(capture: photo, demand: .init()).fit
+            @MainActor func show(_ mode: PreviewFitMode) {
+                loader.configure(capture: photo, in: tab, demand: .init(fitMode: mode), request: fit,
+                                 quick: nil, using: media, priority: .preview, isReference: false)
+            }
+            show(.progressive)
+            try await eventually { loader.rendered?.request.representation == .browsingFit }
+            let start = ContinuousClock.now
+            show(.full)
+            try await eventually { loader.rendered?.request == fit }
+            #expect(start.duration(to: .now) < PreviewRequestPlan.remoteFitDelay)
+            #expect(await session.previews == [1280, 2048])
         }
     }
 

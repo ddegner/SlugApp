@@ -211,6 +211,16 @@ final class ServerPreviewQueue {
         }
     }
 
+    /// A focused browsing request can use a full Fit already paid for.
+    /// Join only an active transfer. A cache miss must never start a large decode.
+    func availableFullFit(_ row: RemotePhoto, preferPrimary: Bool) async -> ReviewImage? {
+        let size = ServerPreviewSize.largeFit.rawValue
+        if primary.active.contains(where: { $0.row == row && $0.size == size && $0.preferPrimary == preferPrimary }) {
+            return try? await image(row, size: size, priority: .preview, preferPrimary: preferPrimary)
+        }
+        return await primary.client.cachedPreview(row, size: size, preferPrimary: preferPrimary)
+    }
+
     private func cancel(_ token: UUID) {
         if let index = waiting.firstIndex(where: { $0.token == token }) {
             waiting.remove(at: index).reply.resume(throwing: CancellationError())

@@ -367,6 +367,19 @@ final class ServerReview {
             return cached
         }
         let primary = request.url == capture.primary.url && capture.primary.kind == .raw && capture.raster != nil
+        if request.representation == .browsingFit, priority == .preview, let row = rows[key] {
+            let token = generation
+            let full = await previews.availableFullFit(row, preferPrimary: primary)
+            try Task.checkCancellation()
+            guard acceptsRead(token), rows[key] == row else { throw CancellationError() }
+            if let full {
+                requestFields([key])
+                let fit = reviewRequest(capture, representation: .fit, pixels: ServerPreviewSize.largeFit.rawValue,
+                                        pairedJPEG: !primary)
+                workspace?.media.rememberServerImage(full, for: fit)
+                return full
+            }
+        }
         guard let result = await image(key, size: request.serverPreviewSize, priority: priority, preferPrimary: primary)
         else { throw RemoteError("Preview unavailable.") }
         if !request.requestsRemoteOriginal { workspace?.media.rememberServerImage(result, for: request) }

@@ -24,6 +24,24 @@ struct PreviewRenditionTests {
         }
     }
 
+    @MainActor @Test func onlyLargeRemoteSinglePhotoFitNeedsAnIntermediateRequest() throws {
+        let session = PreviewSession()
+        let local = FolderLease(URL(filePath: "/tmp", directoryHint: .isDirectory))
+        let remote = FolderLease(try #require(URL(string: "slug://test/photos")))
+        #expect(session.fitMode(for: local, allowsBrowsing: true) == .full)
+        #expect(session.fitMode(for: remote, allowsBrowsing: false) == .full)
+        let mode = session.fitMode(for: remote, allowsBrowsing: true)
+        #expect(mode == .progressive)
+        func request(_ kind: ReviewImageRepresentation, _ pixels: Int) -> ReviewImageRequest {
+            ReviewImageRequest(url: remote.url.appending(path: "Frame.HIF"), revision: "1", isRAW: false,
+                               representation: kind, maximumPixelSize: pixels)
+        }
+        #expect(mode.interimFit(for: request(.fit, 2048))?.serverPreviewSize == 1280)
+        #expect(mode.interimFit(for: request(.fit, 1280)) == nil)
+        #expect(mode.interimFit(for: request(.detail, 8192)) == nil)
+        #expect(PreviewFitMode.full.interimFit(for: request(.fit, 2048)) == nil)
+    }
+
     @Test func returningToFitRestoresTheCameraRenderingEvenForASingleRAW() {
         func request(_ kind: ReviewImageRepresentation, _ pixels: Int) -> ReviewImageRequest {
             ReviewImageRequest(url: URL(filePath: "/tmp/frame.NEF"), revision: "1", isRAW: true,
