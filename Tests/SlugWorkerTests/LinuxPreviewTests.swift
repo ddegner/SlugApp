@@ -1,4 +1,3 @@
-#if os(Linux)
 import Foundation
 @testable import FrameReviewMetadata
 import SlugWire
@@ -15,7 +14,7 @@ extension SlugWorkerTests {
         return try CameraHeader.read(MetadataBuffer(bytes: data), suffix: "jpg")
     }
 
-    func testSonyHIFUsesTheLinkedPreviewWithoutAReadablePrimaryOrRAW() throws {
+    func testSonyHIFWithOnlyALinkedPreview() throws {
         // A synthetic 10-bit HEVC color field with a Sony-style full-range
         // bitstream, limited-range container, padded thumbnail and 90° rotation.
         // Neither the primary payload nor the paired RAW contains usable pixels.
@@ -33,11 +32,15 @@ extension SlugWorkerTests {
             AAMAAAMAAAMAAiIAAAMAAAMAAAMAAAMAAAMAAAMAAAMACsgAAAMAAAMAAAMAAAMAAAMAAAMAAAMAKGAAAAMAAAMAAAMAAAMAAAMA
             AAMAAAMAR8AAAAMAAAMAAAMAAAMAAAMAAAMAAAMAf4AAAAMAAAMAAAMAAAMAAAMAAAMAAAMAyYAAAAMAAAMAAAMAAAMAAAMAAAMA
             AAMBLwAAAwAAAwAAAwAAAwAAAwAAAwAAAwHTAAADAAADAAADAAADAAADAAADAAADAnoAAAMAAAMAAAMAAAMAAAMAAAMAAAMDjgAA
-            AwAAAwAAAwAAAwAAAwAAAwAABMwAAAAATU0AKgAAAAgAAgEPAAIAAAAFAAAAJgEQAAIAAAALAAAAKwAAAABTT05ZAElMQ0UtN1JN
+            AwAAAwAAAwAAAwAAAwAAAwAABMwAAAAATU0AKgAAAAgAAgEPAAIAAAAFAAAAJgEQAAIAAAAKAAAAKwAAAABTT05ZAElMQ0UtN1JN
             NQA=
             """, options: .ignoreUnknownCharacters))
         let source = MetadataBuffer(bytes: hif)
-        XCTAssertEqual(try CameraHeader.read(source, suffix: "hif").model, "ILCE-7RM5")
+        let camera = try CameraHeader.read(source, suffix: "hif")
+        XCTAssertEqual(camera.make, "SONY")
+        XCTAssertEqual(camera.model, "ILCE-7RM5")
+        XCTAssertNotNil(try HEIFCaptureMetadata.sonyPreviewHeader(in: source))
+        #if os(Linux)
         try fixture { root, _, worker in
             let url = root.appendingPathComponent("A.HIF")
             try hif.write(to: url)
@@ -49,8 +52,10 @@ extension SlugWorkerTests {
             }
             XCTAssertEqual(try Data(contentsOf: url), hif)
         }
+        #endif
     }
 
+    #if os(Linux)
     func testUnrecognizedSonyUsesOnlyABoundedOrientedCameraJPEG() throws {
         guard let source = ProcessInfo.processInfo.environment["FRAME_REVIEW_TEST_SONY_ARW"] else {
             throw XCTSkip("Requires the pinned Sony ARW")
@@ -142,5 +147,5 @@ extension SlugWorkerTests {
             }
         }
     }
+    #endif
 }
-#endif
