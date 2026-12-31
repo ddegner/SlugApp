@@ -85,6 +85,13 @@ def exercise(release, stage, keys, address):
     photos.mkdir(mode=0o700)
     photo = photos / "Test.jpg"
     photo.write_bytes(jpeg)
+    if (release / "worker.oci").is_file():
+        # Use the same synthetic camera file as the Linux unit test. Only
+        # the linked preview is decodable, even with a paired RAW present.
+        fixture = (repo / "Tests/SlugWorkerTests/LinuxPreviewTests.swift").read_text()
+        payload = re.search(r'let hif = try XCTUnwrap\(Data\(base64Encoded: """(.*?)"""', fixture, re.S)[1]
+        (photos / "Camera.HIF").write_bytes(base64.b64decode(payload))
+        (photos / "Camera.ARW").write_bytes(b"Unreadable")
     install = stage / "Private share"
     records = install / "receipts"
     authorized = keys / "authorized_keys"
@@ -160,7 +167,15 @@ def exercise(release, stage, keys, address):
             assert "2 connected" in run("status", *where, "--offline")
             run("update", *where, "--from", release, success=False)
             row = locate(writer, photo.name)
-            assert ask(reader, "list", path=[])["folder"]["_0"]["photos"]
+            rows = ask(reader, "list", path=[])["folder"]["_0"]["photos"]
+            assert rows
+            if (release / "worker.oci").is_file():
+                camera, = [p for p in rows if {f["name"] for f in p["files"]} == {"Camera.HIF", "Camera.ARW"}]
+                key = camera["id"]
+                for size in (384, 512, 1280):
+                    data = ask(reader, "previews", ids=[key], size=size)["previews"]["_0"][key]
+                    assert base64.b64decode(data).startswith(b"\xff\xd8")
+                print("Verified linked Sony HIF previews through the packaged Linux worker.", flush=True)
             preview = ask(writer, "previews", ids=[row["id"]], size=384)["previews"]["_0"][row["id"]]
             assert base64.b64decode(preview)
             chunk = ask(writer, "download", id=row["id"], name=photo.name, offset=0,
