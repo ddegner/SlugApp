@@ -2,7 +2,7 @@
 FROM docker.io/library/swift:6.4-noble@sha256:bebbd782deedca01bba833c13bc9c59fdedfe021d6ef297d257e2ea316998a64 AS heif
 # Keep the same decoder and strict size checks in tests and in the worker.
 RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-    cmake curl libde265-dev libaom-dev && rm -rf /var/lib/apt/lists/*
+    build-essential cmake curl pkg-config libde265-dev libaom-dev && rm -rf /var/lib/apt/lists/*
 WORKDIR /heif
 RUN curl -fsSL --retry 3 https://github.com/strukturag/libheif/releases/download/v1.23.7/libheif-1.23.7.tar.gz -o source.tar.gz && \
     echo 'f7483e818503ea6224c8863e4a56ac02c7089021a98472c811c12aa19faf2475  source.tar.gz' | sha256sum -c - && \
@@ -40,9 +40,9 @@ FROM scratch AS host-cli
 COPY --from=host-builder /src/.build/release/slug-server /slug-server
 
 FROM toolchain AS builder
-RUN --network=none swift build -j 4 -c release --product slug-server-worker && \
+RUN --network=none swift build -j 4 -c release -Xcc -I/usr/local/include -Xswiftc -L/usr/local/lib --product slug-server-worker && \
     cp .build/release/slug-server-worker /usr/local/bin/slug-server && \
-    swift build -j 4 -c release --build-tests -Xswiftc -enable-testing && \
+    swift build -j 4 -c release -Xcc -I/usr/local/include -Xswiftc -L/usr/local/lib --build-tests -Xswiftc -enable-testing && \
     ln -s /src/.build/release/SlugWorkerTests-test-runner /usr/local/bin/slug-tests && /usr/local/bin/slug-tests -l
 
 FROM docker.io/library/swift:6.4-noble-slim@sha256:4ac83d10b2403cabf73a006681de0b173b9cb6f9102239649bf7c8203615518f
