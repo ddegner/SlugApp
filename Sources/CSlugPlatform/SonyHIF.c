@@ -128,9 +128,9 @@ VipsImage *slug_sony_hif(int fd, int64_t length, int size, const void *prefix, s
     options = heif_decoding_options_alloc();
     if (!options) goto done;
     options->strict_decoding = 1;
-    // Sony labels full-range HEVC as limited in the container. libheif
-    // recognizes this conflict and honors the camera's bitstream range.
-    options->autocorrect_broken_input = 1;
+    // Both sizes must match the unmodified ImageIO primary. Keep the
+    // container range when Sony's HEVC bitstream disagrees with it.
+    options->autocorrect_broken_input = 0;
     options->ignore_transformations = embedded;
     if (heif_decode_image(thumb ? thumb : main, &decoded, heif_colorspace_RGB,
                           heif_chroma_interleaved_RGB, options).code) goto done;

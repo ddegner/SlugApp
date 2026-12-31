@@ -116,30 +116,38 @@ extension SlugWorkerTests {
     }
 
     #if os(macOS)
-        func testMacFitUsesFullRaster() throws {
-            try fixture { folder, _, worker in
-                let ctx = try XCTUnwrap(
-                    CGContext(
-                        data: nil, width: 3072, height: 2048, bitsPerComponent: 8, bytesPerRow: 0,
-                        space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
-                ctx.setFillColor(red: 0.25, green: 0.41, blue: 0.58, alpha: 1)
-                ctx.fill(CGRect(x: 0, y: 0, width: 3072, height: 2048))
-                let picture = try XCTUnwrap(ctx.makeImage())
-                let url = folder.appendingPathComponent("A.jpg")
-                let out = try XCTUnwrap(
-                    CGImageDestinationCreateWithURL(url as CFURL, "public.jpeg" as CFString, 1, nil))
-                CGImageDestinationAddImage(out, picture, [kCGImageDestinationEmbedThumbnail: true] as CFDictionary)
-                XCTAssertTrue(CGImageDestinationFinalize(out))
-                let id = try XCTUnwrap(listing(worker).photos.first?.id)
-                guard case .previews(let bytes) = try worker.execute(.previews(ids: [id], size: 2048)),
-                    let data = bytes[id]
-                else { return XCTFail() }
-                let rend = try XCTUnwrap(CGImageSourceCreateWithData(data as CFData, nil))
-                let fit = try XCTUnwrap(CGImageSourceCreateImageAtIndex(rend, 0, nil))
-                XCTAssertEqual(fit.width, 2048)
+        func testMacRasterFitAndPairedHIFTilesUseTheOrientedPrimary() throws {
+            let ctx = try XCTUnwrap(CGContext(
+                data: nil, width: 3072, height: 2304, bitsPerComponent: 8, bytesPerRow: 0,
+                space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+            ctx.setFillColor(red: 0.25, green: 0.41, blue: 0.58, alpha: 1)
+            ctx.fill(CGRect(x: 0, y: 0, width: 3072, height: 2304))
+            let picture = try XCTUnwrap(ctx.makeImage())
+            for (name, type) in [("A.jpg", "public.jpeg"), ("A.HIF", "public.heic")] {
+                try fixture { folder, _, worker in
+                    let url = folder.appendingPathComponent(name)
+                    let out = try XCTUnwrap(CGImageDestinationCreateWithURL(url as CFURL, type as CFString, 1, nil))
+                    CGImageDestinationAddImage(out, picture, [
+                        kCGImageDestinationEmbedThumbnail: true,
+                        kCGImagePropertyOrientation: CGImagePropertyOrientation.right.rawValue
+                    ] as CFDictionary)
+                    XCTAssertTrue(CGImageDestinationFinalize(out))
+                    try Data("Unreadable".utf8).write(to: folder.appendingPathComponent("A.ARW"))
+                    let photos = try listing(worker).photos
+                    XCTAssertEqual(photos.count, 1)
+                    let photo = try XCTUnwrap(photos.first)
+                    XCTAssertEqual(photo.files.first?.kind, .raw)
+                    for size in type == "public.heic" ? [384, 512, 1280, 2048] : [2048] {
+                        guard case .previews(let bytes) = try worker.execute(.previews(ids: [photo.id], size: size)),
+                              let data = bytes[photo.id] else { return XCTFail("Missing camera rendition") }
+                        let source = try XCTUnwrap(CGImageSourceCreateWithData(data as CFData, nil))
+                        let image = try XCTUnwrap(CGImageSourceCreateImageAtIndex(source, 0, nil))
+                        XCTAssertEqual(image.width, size * 3 / 4)
+                        XCTAssertEqual(image.height, size)
+                    }
+                }
             }
         }
-
     #endif
 
     func testLargeTIFFUsesSidecar() throws {

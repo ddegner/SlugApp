@@ -466,11 +466,11 @@ struct MediaPipelineTests {
         #expect(stale == nil)
     }
 
-    @Test
-    func gridReusesTheSmallestSufficientPrimaryHEIFWithoutCreatingAnExactCacheEntry() async throws {
+    @Test(arguments: ["HEIC", "HIF"])
+    func gridReusesTheSmallestSufficientPrimaryHEIFWithoutCreatingAnExactCacheEntry(suffix: String) async throws {
         let folder = try temporaryFolder()
         defer { try? FileManager.default.removeItem(at: folder) }
-        let url = folder.appendingPathComponent("portrait.HEIC")
+        let url = folder.appendingPathComponent("portrait." + suffix)
         try writeRaster(at: url, type: .heic, width: 960, height: 480, orientation: .right)
         let pipeline = MediaPipeline()
         func rendition(_ size: Int, _ representation: ReviewImageRepresentation = .thumbnail,
@@ -494,6 +494,7 @@ struct MediaPipelineTests {
         #expect(pipeline.peekCachedGridThumbnail(for: rendition(384, isRAW: true)) == nil)
 
         let larger = try await pipeline.image(for: rendition(512), priority: .visible)
+        #expect(larger.pixelHeight == 512 && larger.pixelWidth == 256)
         let smaller = try await pipeline.image(for: rendition(320), priority: .visible)
         #expect(smaller.pixelHeight == 320)
         #expect(pipeline.peekCachedGridThumbnail(for: grid)?.image === larger.image)
@@ -881,7 +882,8 @@ struct MediaPipelineTests {
             url as CFURL, type.identifier as CFString, 1, nil
         ))
         CGImageDestinationAddImage(
-            encoder, image, [kCGImagePropertyOrientation: orientation.rawValue] as CFDictionary
+            encoder, image, [kCGImagePropertyOrientation: orientation.rawValue,
+                             kCGImageDestinationEmbedThumbnail: url.pathExtension == "HIF"] as CFDictionary
         )
         try #require(CGImageDestinationFinalize(encoder))
     }

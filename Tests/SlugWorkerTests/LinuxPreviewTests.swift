@@ -30,9 +30,14 @@ extension SlugWorkerTests {
             try hif.write(to: url)
             try Data("Unreadable".utf8).write(to: root.appendingPathComponent("A.ARW"))
             for size in [384, 512, 1280] {
+                #if os(Linux)
                 let image = try XCTUnwrap(rendition(worker, size: size))
                 XCTAssertEqual(image.width, 3 * size / 4)
                 XCTAssertEqual(image.height, size)
+                #else
+                // The linked image is lighter than ImageIO's primary.
+                XCTAssertNil(try rendition(worker, size: size))
+                #endif
             }
             // A thumbnail can never supply the settled 2,048-pixel request.
             XCTAssertNil(try rendition(worker, size: 2048))

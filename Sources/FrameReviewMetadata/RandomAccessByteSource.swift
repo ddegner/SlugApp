@@ -19,22 +19,3 @@ struct MetadataBuffer: RandomAccessByteSource {
         return bytes.subdata(in: start + Int(bounds.lowerBound)..<start + Int(bounds.upperBound))
     }
 }
-
-/// The first contact sheet needs only metadata ranges, even for a 60 MB camera original.
-package struct HeaderInput: RandomAccessByteSource {
-    package let file: FileHandle
-    package let length: UInt64
-
-    package init(file: FileHandle, length: UInt64) {
-        self.file = file
-        self.length = length
-    }
-
-    package func read(_ bounds: Range<UInt64>) throws -> Data {
-        guard bounds.upperBound <= length, bounds.count <= 16 << 20 else { throw XMPStoreError.tooLarge }
-        try file.seek(toOffset: bounds.lowerBound)
-        let data = try file.read(upToCount: bounds.count) ?? Data()
-        guard data.count == bounds.count else { throw XMPStoreError.sourceChanged }
-        return data
-    }
-}

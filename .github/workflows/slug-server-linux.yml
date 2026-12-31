@@ -27,7 +27,7 @@ jobs:
       - name: Prepare an ordinary rootless account
         run: |
           sudo apt-get update
-          sudo apt-get install -y podman crun uidmap acl openssh-server
+          sudo apt-get install -y podman crun uidmap acl openssh-server python3-pil
           podman info --format '{{.Host.Security.Rootless}}' | grep -x true
       - name: Build and qualify with an ephemeral test signature
         shell: bash
@@ -42,7 +42,7 @@ jobs:
           (set -C; printf 'slug-server %s\n' "$(cat "$SLUG_SIGNING_KEY.pub")" > "$trust")
           trap 'rm -f "$trust"; rm -rf "$stage"' EXIT
           tools/slug-server/build.sh "$stage/release"
-          python3 -IB tools/qualification/slug-ssh-check.py "$stage/release"
+          /usr/bin/python3 -IB tools/qualification/slug-ssh-check.py "$stage/release"
           python3 -IB -c 'import runpy,sys; sys.stdout.buffer.write(runpy.run_path("tools/qualification/slug-ssh-check.py")["jpeg"])' > "$stage/sample.jpg"
           pin="$(cat "$stage/release/image-id")"
           python3 -IB tools/slug-server/check-shared-archive.py "$pin" "$stage/sample.jpg"

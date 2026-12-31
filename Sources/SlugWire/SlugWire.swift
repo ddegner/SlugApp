@@ -41,9 +41,9 @@ public enum SlugWire {
         throw RemoteError("Slug \(app) and Slug Server \(server) are incompatible. \(action) to \(required).x.")
     }
     #if os(Linux)
-    public static let renderer = "fit-srgb-6"
+    public static let renderer = "fit-srgb-8-linux"
     #else
-    public static let renderer = "fit-srgb-7"
+    public static let renderer = "fit-srgb-8-mac"
     #endif
     public static let maxEditCount = 2_000
     public static let fieldBatch = 32

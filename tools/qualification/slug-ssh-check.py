@@ -85,7 +85,7 @@ def exercise(release, stage, keys, address):
     photos.mkdir(mode=0o700)
     photo = photos / "Test.jpg"
     photo.write_bytes(jpeg)
-    # Only the linked camera preview contains pixels, on either platform.
+    # Only the linked camera preview contains pixels. ImageIO needs the primary.
     fixture = repo / "Tests/SlugWorkerTests/Fixtures/LinkedPreview.HIF"
     (photos / "Camera.HIF").write_bytes(fixture.read_bytes())
     (photos / "Camera.ARW").write_bytes(b"Unreadable")
@@ -169,9 +169,18 @@ def exercise(release, stage, keys, address):
             camera, = [p for p in rows if {f["name"] for f in p["files"]} == {"Camera.HIF", "Camera.ARW"}]
             key = camera["id"]
             for size in (384, 512, 1280):
-                data = ask(reader, "previews", ids=[key], size=size)["previews"]["_0"][key]
-                assert base64.b64decode(data).startswith(b"\xff\xd8")
-            print("Verified linked Sony HIF previews through the packaged worker.", flush=True)
+                previews = ask(reader, "previews", ids=[key], size=size)["previews"]["_0"]
+                if (release / "worker.oci").is_file():
+                    from io import BytesIO
+                    from PIL import Image
+                    with Image.open(BytesIO(base64.b64decode(previews[key]))) as image:
+                        assert image.size == (size * 3 // 4, size)
+                        # A range override changes this field to (147, 103, 58).
+                        rgb = image.getpixel((image.width // 2, image.height // 2))
+                        assert all(abs(x - y) <= 2 for x, y in zip(rgb, (154, 102, 52), strict=True)), rgb
+                else:
+                    assert key not in previews
+            print("Verified Sony HIF rendering policy through the packaged worker.", flush=True)
             preview = ask(writer, "previews", ids=[row["id"]], size=384)["previews"]["_0"][row["id"]]
             assert base64.b64decode(preview)
             chunk = ask(writer, "download", id=row["id"], name=photo.name, offset=0,
