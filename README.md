@@ -12,6 +12,6 @@ Save your contact details once. Switch templates to match each client’s credit
 
 ## Design and development
 
-Start with the **[Design philosophy](docs/design-philosophy.md)**. It ranks seven priorities so developers can resolve trade-offs consistently. The **[Design reference](docs/design-reference.md)** turns those priorities into expected behavior, code responsibilities and regression tests.
+Start with the **[Design philosophy](docs/design-philosophy.md)**. It ranks seven priorities so developers can resolve trade-offs consistently. The **[Design reference](docs/design-reference.md)** describes how Slug: should work in local and server folders. The **[Verification checklist](docs/verification-checklist.md)** explains how to check that behavior.
 
 [Review a feature change](docs/development.md#reviewing-a-feature-change) · [Find a document](docs/development.md#document-guide) · [Build and test](docs/development.md#build-and-test)

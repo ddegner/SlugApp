@@ -1,8 +1,16 @@
 # Slug: development
 
-Start with the [design manifesto](docs/design-philosophy.md) when deciding how Slug: should work. Keep the governing principles there. Use the [design reference](docs/design-reference.md) for specific behavior, code responsibilities and [verification criteria](docs/design-reference.md#verification). Keep feature details in the reference and tests.
+Start with the [design philosophy](docs/design-philosophy.md) for the governing principles and their order of priority.
 
-For each significant feature change, include the **governing principle**, **expected behavior** and **regression test** in the pull request or change summary. Follow the [feature review example](docs/development.md#reviewing-a-feature-change). Update the reference and tests together when intended behavior changes. Treat [proposals and historical records](docs/development.md#document-guide) as context only.
+**Change `docs/design-philosophy.md` only when David explicitly asks to change the philosophy.** If a feature, fix or review raises a question about a principle, describe it for David and leave the philosophy unchanged.
+
+The [design reference](docs/design-reference.md) describes how Slug: should work. Write each rule once, under the photographer’s task. Say which photos and files are affected, what changes, what stays put and what happens on failure. Apply the same rule to local and remote folders. Describe a difference beside the action only when access, transfer or another constraint changes the experience. Keep pairing and administration under Slug Server.
+
+The code describes how Slug: implements those rules. Keep class names, source file lists, algorithms and cache details out of the reference. Share the implementation across entry points and locations wherever possible. If separate implementations are needed, explain why and how the tests will keep them consistent. An implementation change that preserves behavior needs no reference edit.
+
+Keep test procedures in the [verification checklist](docs/verification-checklist.md) and automated tests. When intended behavior changes, update its rule, relevant checks and tests together. Exercise shared behavior in both locations where supported. Use [verification records](docs/verification.md) for past results. Treat [proposals and historical records](docs/development.md#document-guide) as context only.
+
+For each significant feature change, include the **governing principle**, **expected behavior** and **regression test** in the pull request or change summary. Follow the [feature review example](docs/development.md#reviewing-a-feature-change).
 
 ## Local builds and tests
 

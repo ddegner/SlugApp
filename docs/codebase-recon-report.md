@@ -1,6 +1,6 @@
 # Slug: Codebase Recon Report
 
-**Historical report.** The rankings and recommendations reflect revision `5296803`. See the [design reference](design-reference.md#code) for current code responsibilities.
+**Historical report.** The rankings and recommendations reflect revision `5296803`. See the [source](../Sources) for the current implementation.
 
 ## Repo vitals
 

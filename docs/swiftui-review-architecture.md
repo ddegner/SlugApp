@@ -1,6 +1,6 @@
 # Review architecture
 
-**Implementation guide.** This document maps the [design manifesto](design-philosophy.md) and [code responsibilities](design-reference.md#code) to the Mac app.
+**Implementation guide.** This document maps the [design manifesto](design-philosophy.md) and [design reference](design-reference.md) to the Mac app.
 
 The review interface remains SwiftUI: the photo viewport, zoom and pan, filmstrip, Details, toolbars, and scenes. AppKit supplies the collection grid, folder outline, editable text responders, window registration, and original-file/file-promise drag boundaries.
 
@@ -28,11 +28,11 @@ The display observer hosts a Core Animation sublayer for the candidate at Fit. A
 
 `ReviewMarksStore.entry(for:)` returns a stable observable object. Unknown ratings remain distinct from a verified zero, and unknown labels remain distinct from an explicit clear. Reads and writes have separate state. Overlapping reads retain loading state until all their owners finish.
 
-[`MetadataDraftStore.session(for:)`](../Sources/FrameReviewApp/Metadata/MetadataDraftStore.swift) returns a stable edit session shared by inspectors for the same capture. The draft stays with its photo when focus moves. Follow the [stored state rules](design-reference.md#keep-work-independent-of-presentation) for what survives a relaunch and the [job rules](design-reference.md#stop-at-the-first-failure) for interrupted saves.
+[`MetadataDraftStore.session(for:)`](../Sources/FrameReviewApp/Metadata/MetadataDraftStore.swift) returns a stable edit session shared by inspectors for the same capture. The draft stays with its photo when focus moves. Follow the [stored state rules](design-reference.md#quit-and-update) for what survives a relaunch and the [job rules](design-reference.md#stop-at-the-first-failure) for interrupted saves.
 
 The caption editor prepares the next and previous editable photos in the visible shortlist. [Save & Next and Previous](save-and-next.md) start the source write and advance independently of verification in all seven modes. The handoff rechecks the active tab, source draft, current selection and on-disk revisions. The focused reader checks the folder lease, focus, revision and write generation before publishing a draft. An outstanding clipboard read keeps the requested snapshot without blocking navigation. Pasted metadata still requires verification. Undo keeps the submitted edit open through any required embedding. On failure the draft stays with the source photo and the Log control signals the issue without moving focus back.
 
-[`MetadataSaveCoordinator`](../Sources/FrameReviewApp/Metadata/MetadataSaveCoordinator.swift) runs marks and other metadata commands in [acceptance order](design-reference.md#keep-work-independent-of-presentation), even across different photos. Each command keeps its targets through verification and Undo recording. A later label failure leaves a verified group rating available to Undo.
+[`MetadataSaveCoordinator`](../Sources/FrameReviewApp/Metadata/MetadataSaveCoordinator.swift) runs marks and other metadata commands in [acceptance order](design-reference.md#one-command-has-one-outcome), even across different photos. Each command keeps its targets through verification and Undo recording. A later label failure leaves a verified group rating available to Undo.
 
 `FolderTabsStore`, `TransferCoordinator`, `CaptionTemplateLibrary`, `CaptureOneDelivery`, and `ExportWorkflow` own feature state. `Workspace` composes these services and coordinates operations that cross selection, metadata, and delivery boundaries. Read-only snapshot forwarding supports the remaining projection and persistence callers.
 
@@ -89,7 +89,7 @@ An accepted macOS Open request completes an application handoff. The receiving a
 
 ## Keyboard and presentation behavior
 
-Escape first belongs to composition, completion or an active dialog. When leaving metadata, follow the [keyboard rules](design-reference.md#keep-the-keyboard-with-the-work) to resolve a pending batch edit or paste before returning focus to the photo. Details stays open. Escape remains contextual and is excluded from saved shortcut files.
+Escape first belongs to composition, completion or an active dialog. When leaving metadata, follow the [departure rules](design-reference.md#batch-edits-and-pastes) to resolve a pending batch edit or paste before returning focus to the photo. Details stays open. Escape remains contextual and is excluded from saved shortcut files.
 
 Each review window starts in Folders when visible. Tab moves from the outline to photo navigation and through the editable Details fields in display order, then wraps. Shift-Tab reverses that order. Hiding a pane transfers focus only when that pane owns the responder. Ownership is checked before conditional content disappears. Arrow keys and type-ahead move the folder highlight. Return and mouse clicks open the chosen folder through the shared browser.
 

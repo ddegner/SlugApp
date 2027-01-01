@@ -1,6 +1,6 @@
 # Save & Next on the Mac
 
-**Historical measurements.** The December 16 tests included draft checkpoints. See the current [Save & Next behavior](design-reference.md#keep-the-keyboard-with-the-work) and [rules for stored state](design-reference.md#keep-work-independent-of-presentation).
+**Historical measurements.** The December 16 tests included draft checkpoints. See the current [Save & Next behavior](design-reference.md#caption-photographs) and [rules for stored state](design-reference.md#quit-and-update).
 
 ## What changed
 

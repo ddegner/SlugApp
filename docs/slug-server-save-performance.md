@@ -113,7 +113,7 @@ A separate 40-photo test with the final worker received progress after 11 photos
 
 ## What changed
 
-[Protect the next keystroke and account for every edit](design-philosophy.md#slug-server). A long edit still has one job ID, a fixed selection in the accepted order and one Undo for the verified changes. The [design reference](design-reference.md#verification) and [worker regressions](../Tests/SlugWorkerTests/HistoryParityTests.swift) cover the rules.
+[Protect the next keystroke and account for every edit](design-philosophy.md#slug-server). A long edit still has one job ID, a fixed selection in the accepted order and one Undo for the verified changes. See the [job rules](design-reference.md#jobs), [checklist](verification-checklist.md#jobs-and-recovery) and [worker regressions](../Tests/SlugWorkerTests/HistoryParityTests.swift).
 
 - **Save.** The worker writes one private file. It waits for that file and its [recovery record](../Sources/SlugWorker/MetadataLog.swift) together. Both must succeed before it can publish. It checks the staged bytes, installs the file, syncs the directory, checks the published bytes and syncs the result before making another change.
 - **Undo.** When removing a sidecar that this edit created, the durable intent contains the entire sidecar for Redo. The [worker](../Sources/SlugWorker/Directory.swift) moves it aside, checks its identity and the absence of the public name, unlinks the private file and syncs the directory once. Replacements still keep the previous file until the replacement is durable and verified.

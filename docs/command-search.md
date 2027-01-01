@@ -1,6 +1,6 @@
 # Command search
 
-See [Teach the app through Find Commands](design-reference.md#teach-the-app-through-find-commands) for the design rules. Search for *pinch*, *reorder fields* or *star filters* to see gesture instructions. Select an instruction to open the shared reference in Help.
+See [Teach the app through the Command Bar](design-reference.md#teach-the-app-through-the-command-bar) for the design rules. Search for *pinch*, *reorder fields* or *star filters* to see gesture instructions. Select an instruction to open the shared reference in Help.
 
 Click **⌘** in the Contact Sheet or Preview toolbar, choose **Edit → Find Commands…**, or press **⌘K** in a built-in shortcut set. Press **⌘F** to find photos by filename. If you customized your toolbar, you can add **Find Commands** from Customize Toolbar.
 

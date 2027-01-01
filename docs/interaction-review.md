@@ -58,7 +58,7 @@ Select A and B. Scrolling past B keeps it selected. [Filtering B out of the Cont
 
 When Preview is closed, `showPreview` opens the focused image via `openPreview`, matching Return and double-click. When Preview is already open, `showPreview` raises the window with its layout intact.
 
-**Thumbnail clicks (implemented).** [A single click](design-reference.md#keep-the-keyboard-with-the-work) moves focus like the arrows. A double-click inspects the photo. Both preserve the selection. The [pointer tests](../Tests/FrameReviewAppTests/ThumbnailClickTests.swift) cover the sheet, arrangements and the Light Table.
+**Thumbnail clicks (implemented).** [A single click](design-reference.md#interaction) moves focus like the arrows. A double-click inspects the photo. Both preserve the selection. The [pointer tests](../Tests/FrameReviewAppTests/ThumbnailClickTests.swift) cover the sheet, arrangements and the Light Table.
 
 ### 6. Keyboard focus visibility and empty Folders (implemented)
 
@@ -95,4 +95,4 @@ With A and B selected and B as the focused image, [⌘-clicking B and pressing S
 
 ## How to check the next design
 
-Start with the [A, B and C sequence](design-reference.md#one-meaning-for-each-cue). Repeat with no selection, a pinned reference, two windows, a pending paste and a filter hiding B. Before each shortcut or click, name the active pane, focused image, chosen group and expected target. Compare that prediction with the actual photos and files affected. Repeat with a delayed or failed save. A result arriving later must leave the photographer’s new place and draft intact.
+Start with the [A, B and C sequence](verification-checklist.md#review-and-selection). Repeat with no selection, a pinned reference, two windows, a pending paste and a filter hiding B. Before each shortcut or click, name the active pane, focused image, chosen group and expected target. Compare that prediction with the actual photos and files affected. Repeat with a delayed or failed save. A result arriving later must leave the photographer’s new place and draft intact.

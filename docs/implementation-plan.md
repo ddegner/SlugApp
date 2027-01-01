@@ -1,6 +1,6 @@
 # SlugApp implementation plan
 
-**Historical implementation plan.** This plan mixes rollout proposals with descriptions of earlier builds. Use the [design philosophy](design-philosophy.md) for decisions and the [design reference](design-reference.md) for current behavior and tests.
+**Historical implementation plan.** This plan mixes rollout proposals with descriptions of earlier builds. Use the [design philosophy](design-philosophy.md) for decisions and the [design reference](design-reference.md) for current behavior. See the [verification checklist](verification-checklist.md) for tests.
 
 Build a local Apple silicon macOS app that opens folders in place, culls and compares images, edits IPTC/XMP, ingests and renames with an optional verified APFS backup, and copies selected photos on request. The [workflow research](workflow-research/README.md) covers field formats and photographer workflows.
 
@@ -8,7 +8,7 @@ Build a local Apple silicon macOS app that opens folders in place, culls and com
 
 1. **SwiftUI and AppKit**. Use SwiftUI for the workspace, inspectors, settings, and dialogs. Keep the high-volume grid in an AppKit collection view with reuse and cancellable prefetch. Use SwiftUI for the filmstrip, photo viewport, zoom, pan, and pinned comparison, with narrow native bridges for responders, original-file dragging, and display acknowledgment. Keep persistence, selection, file identities, and transient viewport state separate.
 2. **Progressive review**. Deliver a small initial folder batch before finishing the scan. Request existing RAW camera previews through ImageIO, downsample ordinary images to screen size, and use Core Image for RAW detail and preview fallback. Show a matching decoded draft immediately when available, then upgrade it in place. Prioritize the active frame, visible thumbnails, and adjacent fit prefetch, in that order. Bound decoded cache and pending work.
-3. **Portable metadata**. Store color labels, ratings, captions, and other saved editorial metadata with the image. Use standard IPTC/XMP fields and a shared XMP sidecar for an unambiguous RAW+JPEG pair. Preserve existing data, verify write versions and readback, and hold drafts on conflict. Keep rapid rating corrections attached to their original targets. Follow the [Auto-advance rule](design-reference.md#keep-the-keyboard-with-the-work) independently of verification. Keep selection, focus, and filters as review state.
+3. **Portable metadata**. Store color labels, ratings, captions, and other saved editorial metadata with the image. Use standard IPTC/XMP fields and a shared XMP sidecar for an unambiguous RAW+JPEG pair. Preserve existing data, verify write versions and readback, and hold drafts on conflict. Keep rapid rating corrections attached to their original targets. Follow the [Auto-advance rule](design-reference.md#mark-filter-and-arrange) independently of verification. Keep selection, focus, and filters as review state.
 4. **Recoverable file operations**. Cull files in place. **Copy Photos** copies only the explicitly reviewed selection after the user commits. **Ingest** is a separate source intake operation. Freeze affected files, names, versions, and destinations. Stage, flush, reread, verify SHA-256, and publish exclusively on APFS. The journal records each destination independently so the app can report interrupted work without resuming it. Review can use verified primary captures as they appear. Sidecar writes and handoff wait for that capture’s verified companions. In-place rename protects folders with Capture One adjustments.
 5. **Local deployment**. Target macOS 27 and arm64. Use a sandboxed Xcode build with user-selected folder access. Ingest destinations and in-place writes require local APFS. External deliveries use the [export extension interface](export-extensions.md).
 
@@ -197,7 +197,7 @@ Let AppKit handle arrow and Escape chords with Command, Option, or Control. Keep
 
 Remember sort, filters, and review position per folder. Restore the focused capture when the scan can place it in a stable order, or use its last visible position if it has been removed. Allow thumbnails to load and the user to navigate while the saved position is pending. Persist selection membership for **Show Selected**, where it defines the view. Use the existing folder authorization path and flush recent changes on a normal quit.
 
-**Original proposal.** This plan called for restoring unfinished captions from a local checkpoint. Follow the [stored state rules](design-reference.md#keep-work-independent-of-presentation) for what survives a relaunch.
+**Original proposal.** This plan called for restoring unfinished captions from a local checkpoint. Follow the [stored state rules](design-reference.md#quit-and-update) for what survives a relaunch.
 
 Firsthand workflows informed the priorities below. Deadline sports needs a fast mark, filter, and handoff loop. Weddings use color labels and quick flips between poses. Wildlife culling uses successive rating thresholds to narrow bursts. Editorial work needs repeatable captioning, and Capture One handoff needs verified metadata for the intended files. [Jeff Cable’s sports workflow](https://blog.jeffcable.com/2026/02/olympics-in-milan-delivering-15-images.html) · [Lisa Mark’s wedding workflow](https://www.ppa.com/ppmag/articles/photo-mechanic-power-tips) · [Jonathan Gardner’s wildlife workflow](https://jonathangardner.photography/field-notes/wildlife-photography-post-processing-workflow) · [John Peltier’s Capture One workflow](https://www.jmpeltier.com/photo-mechanic-capture-one-workflow/)
 
@@ -291,7 +291,7 @@ Direct batch corrections and reusable templates use the same Batch Edit layout. 
 
 ### Apply a batch template
 
-**Earlier proposal.** For current behavior, see [Batch Edit targets](design-reference.md#targets), [metadata saves and failures](design-reference.md#stop-at-the-first-failure) and [stored state](design-reference.md#keep-work-independent-of-presentation).
+**Earlier proposal.** For current behavior, see [Batch Edit targets](design-reference.md#targets), [metadata saves and failures](design-reference.md#stop-at-the-first-failure) and [stored state](design-reference.md#quit-and-update).
 
 Open Batch Template in the Details sidebar from Contact Sheet or Preview. Support preparing a template without a selection. Resolve overlapping corrections before writing. Follow the visible selection until the photographer chooses **Apply to N Frames**. Freeze the visible selection, folder access, resolved calendar context, source and companion revisions, and sidecar versions for every target. Validate the full batch before the first write. Check each capture and its companions again at publication and use the frozen sidecar version in the guarded writer. Show progress during the write and log failures. After success, keep the draft ready to use on another selection. Applying and saving a reusable template are separate actions.
 

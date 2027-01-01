@@ -1,6 +1,6 @@
 # Review windows, commands and preferences
 
-**Source review and coverage matrix** · Use the [manifesto](design-philosophy.md), [targets](design-reference.md#targets), [interaction](design-reference.md#interaction) and [regression cases](design-reference.md#regression-cases) as the specification.
+**Source review and coverage matrix** · Use the [manifesto](design-philosophy.md), [targets](design-reference.md#targets) and [interaction](design-reference.md#interaction) for expected behavior. See the [regression cases](verification-checklist.md#review-and-selection) for checks.
 
 ## Reading the matrix
 

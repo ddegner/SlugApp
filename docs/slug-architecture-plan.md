@@ -2,7 +2,7 @@
 
 **Mac implementation · 16 December 2026 · baseline `c9cb975`**
 
-**Historical plan.** This document records the Mac refactor, its measurements and a proposal for a future worker. The [design manifesto](design-philosophy.md) governs new decisions. See the design reference for [code responsibilities](design-reference.md#code), [command targets](design-reference.md#targets) and [job recovery](design-reference.md#jobs).
+**Historical plan.** This document records the Mac refactor, its measurements and a proposal for a future worker. The [design manifesto](design-philosophy.md) governs new decisions. See the [source](../Sources) for the current implementation and the design reference for [command targets](design-reference.md#targets) and [job recovery](design-reference.md#jobs).
 
 The Mac app now has a shared command path and one metadata target for the editor and transfers. The Contact Sheet and Light Table can select two groups of the same size with different members. Save and Embed use the photos in the originating view. Filtering drops newly hidden photos. The default remains Sidecar + JPEG.
 
@@ -16,7 +16,7 @@ The Mac app now has a shared command path and one metadata target for the editor
 
 ### Metadata edits, December 17
 
-**Historical implementation.** The scheduling and readback described below reflect the December 17 build. See the current [queue rules](design-reference.md#keep-work-independent-of-presentation) and [metadata save criteria](design-reference.md#stop-at-the-first-failure).
+**Historical implementation.** The scheduling and readback described below reflect the December 17 build. See the current [command order](design-reference.md#one-command-has-one-outcome) and [metadata save criteria](design-reference.md#stop-at-the-first-failure).
 
 A command captures its target photos, read order and destinations before work can suspend. The coordinator keeps accepted edits in order for each photo, including repeated corrections and overlapping groups. Ordinary group ratings and colors can proceed on other photos while one photo is busy. A group toggle needs the current tags to decide whether it sets or clears the group. A destination conflict requires preflight before publishing changes. Caption typing retains the existing 450 ms debounce.
 
