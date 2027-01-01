@@ -78,7 +78,6 @@ extension Workspace {
             review.attach()
             if sidebarWindow == .contactSheet { showGrid() }
         }
-        cancelSidebarFolderOpen()
         review.open(destination, from: folder, sidebarWindow: sidebarWindow)
     }
 
@@ -111,6 +110,7 @@ extension Workspace {
     func leaveSlugServer(keepingConnection: Bool = false) -> Bool {
         guard let review = serverReview else { return true }
         guard review.canLeave, keepingConnection || !review.busy else { return false }
+        if case .server = browser.request?.destination { browser.cancelRequest() }
         if keepingConnection, review.connected {
             review.suspend()
             idleServers[review.location?.profileID] = review
@@ -484,7 +484,10 @@ final class ServerReview {
         writable = false
         cancelRequests()
         tab.markDriveDisconnected()
-        if workspace?.serverReview === self { workspace?.loadFocusedMetadata() }
+        if let workspace, workspace.serverReview === self {
+            if case .server = workspace.browser.request?.destination { workspace.browser.cancelRequest() }
+            workspace.loadFocusedMetadata()
+        }
         problem = error.localizedDescription
         if let pending {
             workspace?.reportMetadataSaveIssue("Connection lost. Check the save on reconnect.", at: tab.lease.url, jobID: pending)
@@ -588,44 +591,95 @@ final class ServerReview {
         return (folder, fallback)
     }
 
+    private struct FolderOpen {
+        let path: [String]
+        let bookmark: ServerFolder?
+        var history: FolderHistoryMove = .visit
+        var scope: Bool?
+        let request: UUID?
+    }
+
+    /// Listing changes the worker's directory and issued photo IDs. Drain one
+    /// reply at a time, skipping superseded visits before they reach history.
+    private func latestListing(for open: inout FolderOpen, using session: any ServerSession,
+                               canStop: Bool) async throws -> (RemoteFolder, String?) {
+        let token = generation
+        while true {
+            let recursive = open.scope ?? includesSubfolders(at: open.path)
+            let reply: Result<(RemoteFolder, String?), SlugRefusal>
+            do {
+                reply = .success(try await listing(open.path, recursive: recursive, using: session, canStop: canStop))
+            } catch let error as SlugRefusal {
+                reply = .failure(error)
+            }
+            guard let workspace else { throw CancellationError() }
+            await workspace.browser.waitForLocalNavigation()
+            guard workspace.serverReview === self, token == generation, !Task.isCancelled else { throw CancellationError() }
+            if workspace.browser.isCurrentRequest(open.request) { return try reply.get() }
+            let previous = open.path
+            if let latest = workspace.browser.request, case .server(let row) = latest.destination {
+                guard workspace.serverFolders.items.contains(row.folder), matches(row.folder) else {
+                    workspace.browser.endRequest(latest.id)
+                    throw SlugRefusal(reason: "This server folder is no longer available.")
+                }
+                open = FolderOpen(path: row.path, bookmark: row.folder, request: latest.id)
+            } else {
+                // Local access failed or was cancelled. Restore the worker's
+                // photo IDs for the folder still visible on the Mac.
+                open = FolderOpen(path: path, bookmark: location, scope: tab.includesSubfolders, request: nil)
+            }
+            if previous == open.path, recursive == (open.scope ?? includesSubfolders(at: open.path)) { return try reply.get() }
+        }
+    }
+
     /// A visit with commands retains its own tab, receipts and source rows.
     /// Only the new visit can accept instructions. It inherits the last
     /// accepted task, so changing folders never creates a second writer.
-    private func openWhileWorking(_ requested: [String], from bookmark: ServerFolder?, history: FolderHistoryMove,
-                                  includingSubfolders scope: Bool?, sidebarWindow: ReviewWindow?) {
+    private func openWhileWorking(_ initial: FolderOpen) {
         guard let workspace, let greeting else { return }
         loading = true
+        let token = generation
         connectTask = Task { [self] in
-            defer { loading = false }
+            var open = initial
+            defer {
+                if let request = open.request { workspace.browser.endRequest(request) }
+                if generation == token { loading = false }
+            }
             do {
                 let session = try await client.anotherVisit()
                 guard !Task.isCancelled, connected, workspace.serverReview === self else { return }
-                let next = ServerReview(workspace: workspace, session: session, location: bookmark ?? location)
+                // Keep the current tab and history if the new listing fails.
+                var opened = false
+                defer { if !opened { Task { await session.releaseVisit() } } }
+                let (folder, fallback) = try await latestListing(for: &open, using: session, canStop: true)
+                guard !Task.isCancelled, connected, workspace.serverReview === self else { return }
+                if open.path == path, open.bookmark == location {
+                    // The photographer returned to the visit that still owns the save.
+                    loading = false
+                    workspace.finishSidebarOpen(open.request)
+                    requestTargetFields()
+                    return
+                }
+                opened = true
+                let next = ServerReview(workspace: workspace, session: session, location: open.bookmark ?? location)
                 next.configure(greeting, peer: peerID)
                 next.writable = writable
                 next.connected = true
                 next.policyOverride = policyOverride
                 next.includeCompanions = includeCompanions
-                // Keep the current tab and history if the new listing fails.
-                var opened = false
-                defer { if !opened { Task { await session.releaseVisit() } } }
-                let recursive = scope ?? next.includesSubfolders(at: requested)
-                let (folder, fallback) = try await listing(requested, recursive: recursive, using: session, canStop: true)
-                guard !Task.isCancelled, connected, workspace.serverReview === self else { return }
-                opened = true
                 next.folders = folders
                 var returning: ServerFolderHistory.Visit?
-                if bookmark == nil || bookmark == location {
+                if open.bookmark == nil || open.bookmark == location {
                     next.navigation = navigation
-                    returning = next.navigation.move(from: path, to: requested, direction: history,
+                    returning = next.navigation.move(from: path, to: open.path, direction: open.history,
                                                       tab: tab, rows: rows, retiring: true)
                 }
                 detach()
                 workspace.finishingServers.append(self)
                 workspace.serverReview = next
                 next.attach()
-                next.display(folder, returning: returning, sidebarWindow: sidebarWindow)
-                if scope != nil || fallback != nil { next.rememberSubfolders(folder.includesSubfolders, at: requested) }
+                next.display(folder, returning: returning, request: open.request)
+                if open.scope != nil || fallback != nil { next.rememberSubfolders(folder.includesSubfolders, at: open.path) }
                 next.message = fallback
                 next.startHeartbeat()
                 // The handoff itself is the predecessor. A lost reply must
@@ -654,13 +708,26 @@ final class ServerReview {
         }
     }
 
+    private func selectShortcut(_ bookmark: ServerFolder?) {
+        guard let bookmark, bookmark != location else { return }
+        workspace?.reviewSessions.saveBeforeClosing(tab)
+        clearMarks()
+        rows.removeAll()
+        historyStore = ReviewUndoHistory()
+        submittedSteps.removeAll()
+        navigation = ServerFolderHistory()
+        location = bookmark
+        path = bookmark.path
+        tab = ReviewTab(lease: FolderLease(ServerFolder.displayRoot))
+    }
+
     func open(_ requested: [String], from bookmark: ServerFolder? = nil, history: FolderHistoryMove = .visit,
               includingSubfolders requestedScope: Bool? = nil, sidebarWindow: ReviewWindow? = nil) {
-        guard workspace?.serverReview === self, !stopped, !loading, !renderingPrint,
+        guard let workspace, workspace.serverReview === self, !stopped, !renderingPrint, !loading || bookmark != nil,
               requested.starts(with: bookmark?.path ?? basePath) else { return }
         if history == .back && requested != navigation.back.last { return }
         if history == .forward && requested != navigation.forward.last { return }
-        if connected, workspace?.deferSelectionMetadataDeparture(in: tab.id, resume: { [weak self] in
+        if connected, workspace.deferSelectionMetadataDeparture(in: tab.id, resume: { [weak self] in
             self?.open(requested, from: bookmark, history: history, includingSubfolders: requestedScope,
                        sidebarWindow: sidebarWindow)
         }) == true { return }
@@ -668,39 +735,44 @@ final class ServerReview {
         if let bookmark, bookmark != location {
             guard bookmark.parked == nil, bookmark.profileID == location?.profileID, connected || pending == nil else { return }
             if let rootID, !bookmark.accepts(peer: peerID, root: rootID) {
-                workspace?.notice = "This shortcut belongs to a different archive."
+                workspace.notice = "This shortcut belongs to a different archive."
                 return
             }
         }
-        if connected, !commands.isEmpty || !reads.isEmpty {
-            // A refresh would replace IDs still in use. A different folder
-            // can issue its own IDs on the same SSH connection immediately.
-            guard requested != path || (bookmark != nil && bookmark != location) else { return }
-            openWhileWorking(requested, from: bookmark, history: history, includingSubfolders: requestedScope,
-                             sidebarWindow: sidebarWindow)
-            return
-        }
+        let working = connected && (!commands.isEmpty || !reads.isEmpty)
         // A visit that only inherited unfinished work has no issued
         // targets of its own to retain. Reuse it for further browsing.
-        guard !busy || connected && tail != nil else { return }
-        cancelRequests()
-        if let bookmark, bookmark != location {
-            workspace?.reviewSessions.saveBeforeClosing(tab)
-            clearMarks()
-            rows.removeAll()
-            historyStore = ReviewUndoHistory()
-            submittedSteps.removeAll()
-            navigation = ServerFolderHistory()
-            location = bookmark
-            path = bookmark.path
-            tab = ReviewTab(lease: FolderLease(ServerFolder.displayRoot))
+        guard loading || working || !busy || connected && tail != nil else { return }
+        let request = bookmark.map {
+            workspace.beginFolderNavigation(.server(ServerFolderRow(folder: $0, path: requested)), from: sidebarWindow)
         }
+        // The in-flight listing consumes the browser's most recent request.
+        guard !loading else { return }
+        let initial = FolderOpen(path: requested, bookmark: bookmark, history: history,
+                                 scope: requestedScope, request: request)
+        if working {
+            // A refresh would replace IDs still in use. A different folder
+            // can issue its own IDs on the same SSH connection immediately.
+            guard requested != path || (bookmark != nil && bookmark != location) else {
+                if let request {
+                    workspace.finishSidebarOpen(request)
+                    workspace.browser.endRequest(request)
+                }
+                return
+            }
+            openWhileWorking(initial)
+            return
+        }
+        cancelRequests()
+        if !connected { selectShortcut(bookmark) }
         if !connected && path.isEmpty && !basePath.isEmpty { path = basePath }
         loading = true
         tab.markDriveDisconnected()
         let token = generation
-        connectTask = Task { [weak self] in
-            guard let self else { return }
+        connectTask = Task { [weak self, weak workspace] in
+            guard let self, let workspace else { return }
+            var open = initial
+            defer { if let request = open.request { workspace.browser.endRequest(request) } }
             do {
                 var destination = requested
                 var recovery: (save: PendingServerSave, receipt: Result<RemoteResult, SlugRefusal>)?
@@ -723,7 +795,7 @@ final class ServerReview {
                             throw RemoteError("Reconnect to the original server to check the pending save.")
                         }
                         if !saved.path.starts(with: basePath) {
-                            guard let anchor = workspace?.serverFolders.items.first(where: {
+                            guard let anchor = workspace.serverFolders.items.first(where: {
                                 $0.profileID == location?.profileID && $0.accepts(peer: peer, root: hello.root)
                                     && saved.path.starts(with: $0.path)
                             }) else { throw RemoteError("Add the original server folder again to check the pending save.") }
@@ -742,9 +814,14 @@ final class ServerReview {
                         recovery = (saved, receipt)
                     }
                 }
-                let recursive = recovery?.save.includesSubfolders ?? requestedScope ?? includesSubfolders(at: destination)
-                let (folder, fallback) = try await listing(destination, recursive: recursive, using: client,
-                                                           canStop: recovery == nil && !dirty)
+                let (folder, fallback): (RemoteFolder, String?)
+                if let recovery {
+                    // Verify a pending write in its original folder before considering another visit.
+                    let recursive = recovery.save.includesSubfolders ?? requestedScope ?? includesSubfolders(at: destination)
+                    (folder, fallback) = try await listing(destination, recursive: recursive, using: client, canStop: false)
+                } else {
+                    (folder, fallback) = try await latestListing(for: &open, using: client, canStop: !dirty)
+                }
                 guard token == generation, !stopped else { return }
                 if let (saved, receipt) = recovery {
                     let resumed = pending == saved.job && tab.completedOnce && path == saved.path
@@ -760,13 +837,20 @@ final class ServerReview {
                         } else if !resumed { restorePendingReview(saved, folder: folder, outcome: outcome) }
                     }
                     guard token == generation, !stopped else { return }
+                } else {
+                    selectShortcut(open.bookmark)
                 }
-                display(folder, history: history, sidebarWindow: destination == requested ? sidebarWindow : nil)
-                if requestedScope != nil || recovery?.save.includesSubfolders != nil || fallback != nil {
-                    rememberSubfolders(folder.includesSubfolders, at: destination)
+                display(folder, history: open.history, request: folder.path == open.path ? open.request : nil)
+                if open.scope != nil || recovery?.save.includesSubfolders != nil || fallback != nil {
+                    rememberSubfolders(folder.includesSubfolders, at: folder.path)
                 }
                 if let fallback { message = fallback }
                 startHeartbeat()
+                if recovery != nil, let latest = workspace.browser.request, latest.id != open.request,
+                   case .server(let row) = latest.destination {
+                    workspace.browser.endRequest(latest.id)
+                    workspace.openServerFolder(row.folder, path: row.path, from: latest.window)
+                }
             } catch is CancellationError { return }
             catch { if token == generation && !stopped && !Task.isCancelled { offline(error) } }
         }
@@ -800,7 +884,7 @@ final class ServerReview {
 
     func display(_ folder: RemoteFolder, history: FolderHistoryMove = .visit, recovering outcome: RemoteResult? = nil,
                  keepingHistory: Bool = false, returning: ServerFolderHistory.Visit? = nil,
-                 sidebarWindow: ReviewWindow? = nil) {
+                 request: UUID? = nil) {
         guard let workspace else { return }
         cancelFieldReads()
         clearNeighbors()
@@ -865,7 +949,7 @@ final class ServerReview {
         workspace.updateVisible(in: tab, focusFirstVisibleIfNeeded: true)
         problem = nil
         if !needsAllFields || rows.isEmpty { _ = workspace.resolveReviewPosition(in: tab) }
-        workspace.finishSidebarOpen(from: sidebarWindow)
+        workspace.finishSidebarOpen(request)
         workspace.loadFocusedMetadata()
         requestFields(Array(tab.visible.prefix(12).map(\.id)))
         if entering && key != nil { workspace.reviewSessions.observeServer(self) }

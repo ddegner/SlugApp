@@ -1147,6 +1147,9 @@ final class Workspace {
             defer {
                 withExtendedLifetime(lease) {}
                 if let tab {
+                    if let folders = self?.windowRouter.contactSheetFocus.folderNavigation, folders.awaitingPhotos === tab {
+                        folders.awaitingPhotos = nil
+                    }
                     tab.scanTask = nil
                     if tab.pendingFolderRefresh != nil { self?.schedulePendingFolderRefresh(tab) }
                 }
@@ -1238,6 +1241,7 @@ final class Workspace {
                         finishFinderSelection(in: tab)
                     }
                     let restored = resolveReviewPosition(in: tab)
+                    focusOpenedFolderIfReady(tab)
                     if tab.id == activeID, result.isComplete || restored { loadFocusedMetadata() }
                 }
             } catch is CancellationError {

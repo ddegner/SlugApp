@@ -123,6 +123,76 @@ struct FolderSidebarNavigationTests {
         }
     }
 
+    enum LocalScan: CaseIterable { case empty, photos, movedOn }
+
+    @Test(arguments: LocalScan.allCases)
+    func onlyTheFirstVisibleBatchCanMoveFocusFromFolders(scan: LocalScan) async throws {
+        _ = NSApplication.shared
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let root = try fixture.folder("Shoot")
+        let child = try fixture.folder("Shoot/Selects")
+        try Data([1]).write(to: root.appending(path: "Parent.JPG"))
+        if scan != .empty {
+            for index in 0..<65 { try Data([1]).write(to: child.appending(path: "\(index).JPG")) }
+        }
+        let (stream, feed) = AsyncThrowingStream<FolderScan, any Error>.makeStream()
+        defer { feed.finish() }
+        var firstScan = true
+        let workspace = fixture.workspace { url, previous, observer in
+            if firstScan && url.path == child.path {
+                firstScan = false
+                return stream
+            }
+            return PhotoLibrary.scan(url, previousCaptures: previous, observe: observer)
+        }
+        defer { for tab in workspace.tabs { workspace.close(tab) } }
+        workspace.addTab(FolderLease(root))
+        await settle(workspace)
+        let (host, window) = reviewWindow(workspace, role: .contactSheet)
+        defer { workspace.windowRouter.register(nil, as: .contactSheet); window.close() }
+        let list = try await outline(in: host.view)
+        try await wait(host.view) { list.selectedRow == 2 && expandable(list, at: 2) }
+        list.expandItem(try #require(list.item(atRow: 2)))
+        try await wait(host.view) { list.numberOfRows == 8 }
+        try key(125, in: window)
+        try await wait(host.view) { list.selectedRow == 3 }
+        try key(36, characters: "\r", in: window)
+        try await wait(host.view) { !firstScan }
+        let tab = try #require(workspace.activeTab)
+        #expect(tab.visible.isEmpty && window.firstResponder === list)
+        if scan == .movedOn {
+            try key(126, in: window)
+            try await wait(host.view) { list.selectedRow == 2 }
+        }
+        for try await batch in PhotoLibrary.scan(child) {
+            feed.yield(batch)
+            if !batch.isComplete {
+                try await wait(host.view) { !tab.visible.isEmpty }
+                #expect(tab.isLoading)
+                if scan == .photos {
+                    #expect(window.firstResponder === GridSurface.find(in: host.view, for: tab))
+                }
+            }
+        }
+        feed.finish()
+        await settle(workspace)
+        await layout(host.view)
+        if scan == .empty {
+            #expect(tab.visible.isEmpty && window.firstResponder === list)
+            try key(126, in: window)
+            try await wait(host.view) { list.selectedRow == 2 }
+            try Data([1]).write(to: child.appending(path: "Arrival.JPG"))
+            workspace.scan(tab)
+            try await wait(host.view) { tab.visible.count == 1 }
+        }
+        if scan == .photos {
+            #expect(window.firstResponder === GridSurface.find(in: host.view, for: tab))
+        } else {
+            #expect(window.firstResponder === list && list.selectedRow == 2)
+        }
+    }
+
     @Test func contextMenuOpensTheClickedFolderAndRestoresItsSelection() async throws {
         _ = NSApplication.shared
         let fixture = try Fixture()
@@ -337,6 +407,18 @@ struct FolderSidebarNavigationTests {
         }
     }
 
+    @Test func emptyServerFolderLeavesTheFirstArrowInFolders() async throws {
+        try await withRemoteSidebar(children: [], photoCount: 0) { _, remote, _, host, window, list in
+            let root = list.selectedRow
+            try key(36, characters: "\r", in: window)
+            try await wait(host) { remote.isActive && remote.tab.completedOnce }
+            #expect(remote.tab.visible.isEmpty && window.firstResponder === list)
+            try key(126, in: window)
+            try await wait(host) { list.selectedRow == root - 1 }
+            #expect(window.firstResponder === list)
+        }
+    }
+
     @Test(arguments: [false, true])
     func openingRemoteFolderInPreviewKeepsTheKeyboardInFolders(disclose: Bool) async throws {
         try await withRemoteSidebar(role: .preview) { workspace, remote, _, host, window, list in
@@ -348,8 +430,11 @@ struct FolderSidebarNavigationTests {
         }
     }
 
-    @Test func delayedRemoteOpenRespectsNewerFolderNavigation() async throws {
-        try await withRemoteSidebar { _, remote, session, host, window, list in
+    enum SecondAction: CaseIterable { case highlight, enter, keypad, menu }
+
+    @Test(arguments: SecondAction.allCases)
+    func delayedRemoteOpenRespectsNewerFolderNavigation(action: SecondAction) async throws {
+        try await withRemoteSidebar { workspace, remote, session, host, window, list in
             // A disclosure can require the first server connection. Keep browsing in Folders.
             let root = list.selectedRow
             try key(124, in: window)
@@ -357,15 +442,128 @@ struct FolderSidebarNavigationTests {
             #expect(window.firstResponder === list)
             try key(125, in: window)
             try await wait(host) { list.selectedRow == root + 1 }
+            let original = remote.tab
             await session.holdListings(true)
             try key(36, characters: "\r", in: window)
             try await wait(host) { remote.loading }
             try key(126, in: window)
             try await wait(host) { list.selectedRow == root }
+            switch action {
+            case .highlight: break
+            case .enter: try key(36, characters: "\r", in: window)
+            case .keypad: try key(76, characters: "\u{3}", in: window)
+            case .menu: try openFolder(from: contextMenu(in: list, row: root, window: window), title: "Open Folder")
+            }
+            #expect(window.firstResponder === list && remote.loading)
             await session.holdListings(false)
-            try await wait(host) { remote.path == ["Child"] && GridSurface.find(in: host, for: remote.tab) != nil }
-            #expect(window.firstResponder === list)
+            try await wait(host) { remote.isActive && GridSurface.find(in: host, for: remote.tab) != nil }
+            if action == .highlight {
+                #expect(remote.path == ["Child"] && window.firstResponder === list)
+            } else {
+                #expect(remote.path.isEmpty && remote.tab === original)
+                #expect(remote.navigation.back.isEmpty && remote.navigation.forward.isEmpty)
+                #expect(window.firstResponder === GridSurface.find(in: host, for: original))
+                #expect(await session.listings == [[], ["Child"], []])
+            }
+            #expect(workspace.browser.request == nil)
             #expect(list.selectedRow == root)
+        }
+    }
+
+    enum FirstListing: CaseIterable { case normal, duringSave, missing }
+
+    @Test(arguments: FirstListing.allCases)
+    func onlyTheLastRemoteChoiceEntersHistory(first: FirstListing) async throws {
+        try await withRemoteSidebar(children: ["First", "Middle", "Last"]) { workspace, remote, session, host, window, list in
+            let shortcut = try #require(remote.location)
+            try key(124, in: window)
+            try await wait(host) { remote.isActive && remote.fields.count == 2 }
+            let photo = try #require(remote.tab.focused)
+            if first == .duringSave {
+                remote.policy = .sidecar
+                await session.holdSaves(true)
+                remote.changeCaption("Original", keys: [photo.id])
+                remote.applyMetadata()
+                try await wait(host) { remote.pending != nil }
+            }
+            defer { Task { await session.holdSaves(false) } }
+            await session.holdListings(true)
+            let initial = [first == .missing ? "Gone" : "First"]
+            workspace.openServerFolder(shortcut, path: initial)
+            try await session.waitForListing(initial)
+            workspace.openServerFolder(shortcut, path: ["Middle"])
+            workspace.openServerFolder(shortcut, path: ["Last"])
+            #expect(remote.path.isEmpty && window.firstResponder === list)
+            await session.holdListings(false)
+            try await wait(host) { workspace.serverReview?.path == ["Last"] && workspace.serverReview?.isActive == true }
+            let active = try #require(workspace.serverReview)
+            #expect(active.navigation.back == [[]] && active.navigation.forward.isEmpty)
+            #expect(await session.listings == [[], initial, ["Last"]])
+            #expect(await session.connections == 1)
+            #expect(workspace.browser.request == nil)
+            #expect(window.firstResponder === GridSurface.find(in: host, for: active.tab))
+            if first == .duringSave {
+                #expect(active !== remote && workspace.finishingServers.first === remote)
+                await session.holdSaves(false)
+                try await wait(host) { workspace.finishingServers.isEmpty && !active.busy }
+                #expect(await session.saveCount == 1)
+                #expect(active.path == ["Last"] && active.connected)
+            }
+        }
+    }
+
+    enum LocalAccess: CaseIterable { case granted, denied, superseded }
+
+    @Test(arguments: LocalAccess.allCases)
+    func localAndRemoteFoldersShareThePendingChoice(access: LocalAccess) async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let local = try fixture.folder("Local")
+        try await withRemoteSidebar { workspace, remote, session, host, window, _ in
+            defer { for tab in workspace.tabs { workspace.close(tab) } }
+            let shortcut = try #require(remote.location)
+            try key(124, in: window)
+            try await wait(host) { remote.isActive }
+            let reference = FolderReference(path: local.path, bookmark: nil)
+            var release: CheckedContinuation<Void, Never>?
+            defer { release?.resume() }
+            await session.holdListings(true)
+            workspace.openServerFolder(shortcut, path: ["Child"])
+            try await session.waitForListing(["Child"])
+            workspace.requestFolderNavigation(FolderBrowserLocation(reference: reference), origin: .external,
+                                              sidebarWindow: .contactSheet, resolve: {
+                await withCheckedContinuation { release = $0 }
+                if access == .denied { throw FolderAccessError.reconnect("Local") }
+                return FolderLease(local)
+            })
+            try await wait(host) { release != nil }
+            let authorization = try #require(workspace.sidebarFolderTask)
+            await session.holdListings(false)
+            try await session.waitForListing(["Child"], delivered: true)
+            await layout(host)
+            #expect(remote.loading && remote.path.isEmpty)
+            if access == .superseded {
+                workspace.openServerFolder(shortcut)
+                // An obsolete access panel may take arbitrarily long to return.
+                try await wait(host) { !remote.loading && workspace.browser.request == nil }
+            }
+            release?.resume()
+            release = nil
+            await authorization.value
+            try await wait(host) { !remote.loading && workspace.browser.request == nil }
+            #expect(remote.navigation.back.isEmpty && remote.path.isEmpty)
+            switch access {
+            case .superseded:
+                #expect(authorization.isCancelled && workspace.serverReview === remote && remote.connected)
+                #expect(workspace.browser.current == nil && workspace.tabs.isEmpty)
+            case .denied:
+                #expect(workspace.serverReview === remote && remote.isActive && workspace.browser.error != nil)
+                #expect(await session.listings == [[], ["Child"], []])
+                #expect(remote.tab.visible.count == 2)
+            case .granted:
+                #expect(workspace.serverReview == nil && workspace.browser.current?.reference.path == local.path)
+                #expect(workspace.activeTab?.lease.url.path == local.path)
+            }
         }
     }
 
@@ -746,16 +944,18 @@ struct FolderSidebarNavigationTests {
     }
 
     private func withRemoteSidebar(
-        role: ReviewWindow = .contactSheet,
+        role: ReviewWindow = .contactSheet, children: [String] = ["Child"], photoCount: Int = 2,
         _ test: (Workspace, ServerReview, InProcessServer, NSView, NSWindow, NSOutlineView) async throws -> Void
     ) async throws {
         _ = NSApplication.shared
         let fixture = try Fixture()
         defer { fixture.remove() }
-        try await ServerSessionTests().withServerFolders(count: 2) { archive, state in
-            let child = archive.appending(path: "Child")
-            try FileManager.default.createDirectory(at: child, withIntermediateDirectories: false)
-            try FileManager.default.copyItem(at: archive.appending(path: "A0.jpg"), to: child.appending(path: "A0.jpg"))
+        try await ServerSessionTests().withServerFolders(count: photoCount) { archive, state in
+            for name in children {
+                let child = archive.appending(path: name)
+                try FileManager.default.createDirectory(at: child, withIntermediateDirectories: false)
+                try FileManager.default.copyItem(at: archive.appending(path: "A0.jpg"), to: child.appending(path: "A0.jpg"))
+            }
             let profile = try JSONDecoder().decode(SlugProfile.self, from: Data(#"{"host":"studio","user":"editor","hostKey":"test"}"#.utf8))
             let session = try InProcessServer(root: archive, state: state, peer: profile.namespace)
             let workspace = fixture.workspace()
@@ -768,6 +968,7 @@ struct FolderSidebarNavigationTests {
             fixture.defaults.set(false, forKey: "reviewPreviewShowsDetails")
             let (host, window) = reviewWindow(workspace, role: role)
             defer {
+                if workspace.serverReview !== remote { workspace.serverReview?.stop() }
                 remote.stop()
                 workspace.windowRouter.register(nil, as: role)
                 window.close()
@@ -844,9 +1045,9 @@ struct FolderSidebarNavigationTests {
             return folder
         }
 
-        @MainActor func workspace() -> Workspace {
+        @MainActor func workspace(folderScanner: Workspace.FolderScanner? = nil) -> Workspace {
             testWorkspace(supportDirectory: root.appending(path: "Support"), defaults: defaults,
-                          folderAccess: FolderAccess(defaults: defaults))
+                          folderScanner: folderScanner, folderAccess: FolderAccess(defaults: defaults))
         }
 
         func remove() {

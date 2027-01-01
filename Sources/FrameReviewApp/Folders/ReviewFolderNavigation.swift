@@ -20,6 +20,7 @@ extension Array {
 
 extension Workspace {
     func cancelSidebarFolderOpen() {
+        windowRouter.contactSheetFocus.folderNavigation?.awaitingPhotos = nil
         sidebarFolderTask?.cancel()
         sidebarFolderTask = nil
         browser.cancelRequest()

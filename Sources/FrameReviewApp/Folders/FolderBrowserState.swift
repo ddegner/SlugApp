@@ -22,6 +22,19 @@ enum FolderHistoryMove: Sendable {
     case visit, back, forward, restore
 }
 
+/// Only the current request can commit a visit or move keyboard focus.
+/// A server row is transient and never enters local history or bookmark storage.
+struct FolderOpenRequest {
+    enum Destination: Equatable {
+        case local(FolderBrowserLocation)
+        case server(ServerFolderRow)
+    }
+
+    let id = UUID()
+    var destination: Destination
+    let window: ReviewWindow?
+}
+
 /// Owns folder navigation and transient review state. Only the last location is persisted here.
 @MainActor @Observable
 final class FolderBrowserState {
@@ -33,8 +46,15 @@ final class FolderBrowserState {
     var preferredSelection: FolderBrowserOrigin?
     private(set) var backHistory: [FolderBrowserLocation] = []
     private(set) var forwardHistory: [FolderBrowserLocation] = []
-    private(set) var requestID: UUID?
-    private(set) var pendingLocation: FolderBrowserLocation?
+    private(set) var request: FolderOpenRequest? {
+        didSet {
+            guard request?.id != oldValue?.id else { return }
+            for reply in waitingReplies { reply.resume() }
+            waitingReplies.removeAll()
+        }
+    }
+    @ObservationIgnored private var waitingReplies: [CheckedContinuation<Void, Never>] = []
+    var requestID: UUID? { request?.id }
     var error: String?
     private(set) var lastLocation: FolderBrowserLocation?
     private(set) var persistenceProblem: String?
@@ -74,26 +94,31 @@ final class FolderBrowserState {
     }
 
     @discardableResult
-    func beginRequest(_ location: FolderBrowserLocation) -> UUID {
+    func beginRequest(_ destination: FolderOpenRequest.Destination, from window: ReviewWindow? = nil) -> UUID {
         restorationPending = false
-        let id = UUID()
-        requestID = id
-        pendingLocation = location
-        error = nil
-        return id
+        let next = FolderOpenRequest(destination: destination, window: window)
+        request = next
+        if case .local = destination { error = nil }
+        return next.id
     }
 
-    func isCurrentRequest(_ id: UUID) -> Bool { requestID == id }
+    func isCurrentRequest(_ id: UUID?) -> Bool { requestID == id }
+
+    /// A cancelled filesystem authorization can take time to return. Wake
+    /// waiting listings as soon as the photographer chooses a new destination.
+    func waitForLocalNavigation() async {
+        while case .local = request?.destination, !Task.isCancelled {
+            await withCheckedContinuation { waitingReplies.append($0) }
+        }
+    }
 
     func endRequest(_ id: UUID) {
         guard requestID == id else { return }
-        requestID = nil
-        pendingLocation = nil
+        cancelRequest()
     }
 
     func cancelRequest() {
-        requestID = nil
-        pendingLocation = nil
+        request = nil
     }
 
     func commit(_ location: FolderBrowserLocation, origin: FolderBrowserOrigin, history: FolderHistoryMove = .visit) {
@@ -160,7 +185,9 @@ final class FolderBrowserState {
         lastLocation = lastLocation.map { Self.relocated($0, by: move) }
         backHistory = backHistory.map { Self.relocated($0, by: move) }
         forwardHistory = forwardHistory.map { Self.relocated($0, by: move) }
-        pendingLocation = pendingLocation.map { Self.relocated($0, by: move) }
+        if case .local(let location) = request?.destination {
+            request?.destination = .local(Self.relocated(location, by: move))
+        }
         if let preferredSelection {
             switch preferredSelection {
             case .folders(let rootID, let path):

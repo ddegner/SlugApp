@@ -218,12 +218,28 @@ actor InProcessServer: ServerSession {
 
     private var pauseListing = false
     func holdListings(_ value: Bool) { pauseListing = value }
+    private(set) var listings = [[String]]()
+    private var deliveredListing: [String]?
+
+    func waitForListing(_ path: [String], delivered: Bool = false) async throws {
+        let end = ContinuousClock.now + .seconds(5)
+        while (delivered ? deliveredListing : listings.last) != path && ContinuousClock.now < end {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        try #require((delivered ? deliveredListing : listings.last) == path)
+    }
+
+    private func startListing(_ path: [String]) async throws {
+        listings.append(path)
+        while pauseListing { try await Task.sleep(for: .milliseconds(5)) }
+    }
 
     func list(_ path: [String]) async throws -> RemoteFolder {
-        while pauseListing { try await Task.sleep(for: .milliseconds(5)) }
+        try await (parent ?? self).startListing(path)
         guard case .folder(let folder) = try await command(.list(path: path, known: nil)) else {
             throw RemoteError("Missing listing")
         }
+        deliveredListing = path
         return folder
     }
 

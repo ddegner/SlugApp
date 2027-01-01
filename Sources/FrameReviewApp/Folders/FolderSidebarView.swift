@@ -49,6 +49,7 @@ struct FolderSidebarView: View {
             .disabled(isInteractionBlocked)
             .onChange(of: listFocused) { _, focused in
                 if !focused {
+                    navigation.awaitingPhotos = nil
                     typeahead = ""
                     if !isInteractionBlocked, navigation.highlightedRow != nil {
                         navigation.highlightedRow = nil
@@ -1146,8 +1147,11 @@ private struct BrowserSelection: Equatable {
 @MainActor
 final class FolderListFocus {
     weak var outline: NSOutlineView?
+    weak var awaitingPhotos: ReviewTab?
     var hasNavigableRows = true
-    fileprivate var highlightedRow: (row: FolderSidebarView.RowID, location: BrowserSelection)?
+    fileprivate var highlightedRow: (row: FolderSidebarView.RowID, location: BrowserSelection)? {
+        didSet { if highlightedRow != nil { awaitingPhotos = nil } }
+    }
 
     // Activating a folder clears the highlight. An arrow or typeahead during
     // the wait belongs to the new location and keeps the keyboard in Folders.

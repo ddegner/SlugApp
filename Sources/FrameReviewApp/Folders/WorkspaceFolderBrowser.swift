@@ -275,6 +275,13 @@ extension Workspace {
         requestFolderNavigation(location, origin: .restoration, history: .restore)
     }
 
+    /// Local authorization can be cancelled. A server listing must finish on its
+    /// connection before reading the latest request from the same browser.
+    func beginFolderNavigation(_ destination: FolderOpenRequest.Destination, from window: ReviewWindow?) -> UUID {
+        cancelSidebarFolderOpen()
+        return browser.beginRequest(destination, from: window)
+    }
+
     /// Authorization succeeds before either the visible location or the history cursor changes.
     func requestFolderNavigation(
         _ location: FolderBrowserLocation, origin: FolderBrowserOrigin,
@@ -291,8 +298,7 @@ extension Workspace {
                                           resolve: resolve, onFailure: onFailure)
         }
         if deferSelectionMetadataDeparture(resume: resumeNavigation) { return }
-        cancelSidebarFolderOpen()
-        let request = browser.beginRequest(location)
+        let request = beginFolderNavigation(.local(location), from: sidebarWindow)
         let existing = tabs.first { $0.lease.url.path == location.reference.path }
         sidebarFolderTask = Task { [weak self, access] in
             defer {
@@ -329,8 +335,7 @@ extension Workspace {
                 commitFolderNavigation(lease, location: location, origin: origin, history: history,
                                        addRoot: addRoot, request: request,
                                        reauthorizing: forceAuthorization || existing?.canReviewPhotos == false,
-                                       move: move, sidebarWindow: sidebarWindow,
-                                       resumeNavigation: resumeNavigation)
+                                       move: move, resumeNavigation: resumeNavigation)
             } catch {
                 guard !Task.isCancelled, let self, browser.isCurrentRequest(request), available() else { return }
                 folderReconnectProblems[location.reference.path] = error.localizedDescription
@@ -343,8 +348,7 @@ extension Workspace {
     private func commitFolderNavigation(
         _ lease: FolderLease, location: FolderBrowserLocation, origin: FolderBrowserOrigin,
         history: FolderHistoryMove, addRoot: FolderReference?, request: UUID, reauthorizing: Bool = false,
-        move: BrowserFolderMove? = nil, sidebarWindow: ReviewWindow?,
-        resumeNavigation: @escaping @MainActor () -> Void
+        move: BrowserFolderMove? = nil, resumeNavigation: @escaping @MainActor () -> Void
     ) {
         guard browser.isCurrentRequest(request), !hasReviewModal, !isQuitting else { return }
         // Metadata can become dirty while authorization is suspended. A later departure decision
@@ -385,14 +389,28 @@ extension Workspace {
         browser.commit(resolved, origin: origin, history: history)
         revealCurrentBrowserFolder()
         trimFolderBrowserContexts()
-        finishSidebarOpen(from: sidebarWindow)
+        finishSidebarOpen(request)
     }
 
-    func finishSidebarOpen(from role: ReviewWindow?) {
-        guard let role, let window = windowRouter.window(for: role), permitsReviewInteraction(in: window),
-              !isQuitting, commandPalette == nil else { return }
+    func finishSidebarOpen(_ request: UUID?) {
+        guard let request, browser.isCurrentRequest(request), let role = browser.request?.window,
+              let tab = activeTab else { return }
         let coordinator = focusCoordinator(for: role)
-        guard coordinator.folderNavigation?.preserveNewerHighlight(in: self) != true, role == .contactSheet else { return }
+        guard let folders = coordinator.folderNavigation, !folders.preserveNewerHighlight(in: self),
+              role == .contactSheet else { return }
+        folders.awaitingPhotos = tab
+        focusOpenedFolderIfReady(tab)
+    }
+
+    /// Server listings arrive complete. A local scan can show its first batch
+    /// sooner. An empty first scan ends the handoff, even if photos arrive later.
+    func focusOpenedFolderIfReady(_ tab: ReviewTab) {
+        let coordinator = windowRouter.contactSheetFocus
+        guard let folders = coordinator.folderNavigation, folders.awaitingPhotos === tab,
+              !tab.visible.isEmpty || !tab.isLoading else { return }
+        folders.awaitingPhotos = nil
+        guard activeTab === tab, tab.canReviewPhotos, !tab.visible.isEmpty, let window = contactSheetWindow,
+              permitsReviewInteraction(in: window), !isQuitting, commandPalette == nil else { return }
         coordinator.returnFromFolders(in: window)
     }
 
