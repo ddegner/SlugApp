@@ -239,6 +239,7 @@ public struct ReviewImageRequest: Hashable, Sendable {
     }
 }
 
+/// Pixels are upright at the renderer boundary. Views and cache hits never apply file orientation again.
 public struct ReviewImage: Sendable {
     public let image: CGImage
     public let source: ReviewImageSource
@@ -261,7 +262,6 @@ public struct ReviewImage: Sendable {
     fileprivate init(
         image: CGImage, source: ReviewImageSource, isNativeResolution: Bool = false, decoderBuild: String? = nil,
         skipsDiskCache: Bool = false, cameraFrame: CGRect? = nil,
-/// Pixels are upright at the renderer boundary. Views and cache hits never apply file orientation again.
         server: (request: ReviewImageRequest, origin: ServerOrigin)? = nil
     ) {
         self.server = server
@@ -345,6 +345,7 @@ private enum FitDecodeProfile {
 
 public actor MediaPipeline {
     public static let maximumGridThumbnailPixelSize = 768
+    public static let thumbnailBatchSize = 4
     public static let previewFitLookaheadWorkerLimit = 3
     // Older browsing previews at 3,072 pixels are still readable from the disk cache.
     fileprivate static let maximumPreparedFitPixelSize = 3072
@@ -367,7 +368,6 @@ public actor MediaPipeline {
         let useLocalGridParallelism: Bool
         let cacheResult: Bool
         let continuation: CheckedContinuation<ReviewImage, any Error>
-    public static let thumbnailBatchSize = 4
     }
 
     private struct Job {
