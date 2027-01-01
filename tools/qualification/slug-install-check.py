@@ -111,8 +111,9 @@ def test(stage, current, previous, sample, other_patch, admin):
             shutil.copy(worker, executable)
             (install / "worker.sha256").write_text(hashlib.sha256(executable.read_bytes()).hexdigest() + "\n")
 
-    def session():
-        return subprocess.Popen([launcher], stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=env)
+    def session(trace=None):
+        args = ["/bin/bash", "-x", launcher] if trace else [launcher]
+        return subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=trace, env=env)
 
     def old_check():
         with session() as proc:
@@ -153,10 +154,22 @@ def test(stage, current, previous, sample, other_patch, admin):
             if str(wrong.get("version", "")).count(".") == 2:
                 assert wrong["version"] in reason and greeting["version"] in reason
             assert proc.wait(timeout=10) != 0
-    with session() as proc:
-        hello = ask(proc, "hello", version=f"{major}.{minor}.{patch + 1}", build=greeting["build"] + 1)["hello"]["_0"]
-        assert hello["writable"] and hello["version"] == greeting["version"]
-        assert len(ask(proc, "list", path=[])["folder"]["_0"]["photos"]) == 1
+    with tempfile.TemporaryFile(dir=stage) as trace:
+        with session(trace if linux else None) as proc:
+            hello = ask(proc, "hello", version=f"{major}.{minor}.{patch + 1}", build=greeting["build"] + 1)["hello"]["_0"]
+            assert hello["writable"] and hello["version"] == greeting["version"]
+            assert len(ask(proc, "list", path=[])["folder"]["_0"]["photos"]) == 1
+        if linux:
+            # Count both direct podman calls and the CLI's --launch-podman,
+            # including any status probe that omits the local-only flag.
+            trace.seek(0)
+            calls = [line for line in trace if b"podman " in line]
+            assert len(calls) == 1, f"Expected one Podman invocation, saw {len(calls)}"
+            assert b" --remote=false run " in calls[0] and b" --pull=never " in calls[0]
+            assert b" --userns=keep-id " in calls[0] and f" --user {os.geteuid()}:{os.getegid()} ".encode() in calls[0]
+            state.chmod(0o750)
+            assert subprocess.run([launcher], env=env, input=b"").returncode == 64
+            state.chmod(0o700)
     with session() as proc:
         hello = ask(proc, "hello", **greeting)["hello"]["_0"]
         assert hello["writable"] and all(hello[key] == value for key, value in greeting.items())

@@ -21,9 +21,9 @@ IFS= read -r expected < photo-id || exit 64
 IFS= read -r image < image-id || exit 64
 [[ "$root" == /* && -d "$root" && ! -L "$root" && "$(realpath "$root")" == "$root" ]] || exit 64
 [[ "$image" =~ ^sha256:[a-f0-9]{64}$ ]] || exit 64
-[[ -d receipts && ! -L receipts && "$(stat -c '%u:%a' receipts)" == "$(id -u):700" ]] || exit 64
-# A client key can never select a daemon, image, mount or UID.
-[[ "$EUID" != 0 && "$(/usr/bin/podman --remote=false info --format '{{.Host.Security.Rootless}}')" == true ]] || exit 64
+# Setup verifies rootless Podman. Run locally as the serving user on every launch.
+(( UID == EUID && EUID != 0 )) || exit 64
+[[ -d receipts && ! -L receipts && "$(stat -c '%u:%a' receipts)" == "$EUID:700" ]] || exit 64
 # The installed CLI passes one private descriptor to this worker. Manual
 # worker-only installations retain the in-container permission checks.
 launcher=(/usr/bin/podman)
@@ -35,7 +35,7 @@ fi
 exec "${launcher[@]}" --remote=false run "${access[@]}" --rm -i --log-driver=none --pull=never --network=none --read-only \
   --userns=keep-id --group-add keep-groups \
   --env "SLUG_SHARED_ARCHIVE=$shared" "${client[@]}" \
-  --cap-drop ALL --security-opt no-new-privileges --user "$(id -u):$(id -g)" \
+  --cap-drop ALL --security-opt no-new-privileges --user "$EUID:$(id -g)" \
   --memory 3g --pids-limit 64 --cpus 4 --tmpfs /tmp:rw,nosuid,nodev,noexec,size=128m \
   --mount "type=bind,source=$root,target=/Photos,bind-nonrecursive" \
   --mount "type=bind,source=$PWD/receipts,target=/receipts,bind-nonrecursive" \
