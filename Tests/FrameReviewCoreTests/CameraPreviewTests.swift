@@ -1,4 +1,5 @@
 import CoreGraphics
+import CoreImage
 import Foundation
 import ImageIO
 import Testing
@@ -27,6 +28,27 @@ struct CameraPreviewTests {
             let errors = zip(try samples(image), try samples(expected)).map { abs(Int($0) - Int($1)) }
             #expect(errors.max() ?? 255 <= 3)
         }
+    }
+
+    @Test(arguments: 1...8)
+    func fallbackJPEGUsesOneOrientationAndHonorsThePixelLimit(orientation: Int) throws {
+        let context = CIContext(options: [.useSoftwareRenderer: true])
+        let tagged = try jpeg(width: 64, height: 32, orientation: orientation)
+        let untagged = try jpeg(width: 64, height: 32)
+        let expected = try #require(RawPreviewService.decodeJPEG(
+            tagged, fallbackOrientation: orientation == 6 ? 8 : 6, maximumPixelSize: 32, context: context
+        ))
+        let actual = try #require(RawPreviewService.decodeJPEG(
+            untagged, fallbackOrientation: orientation, maximumPixelSize: 32, context: context
+        ))
+        let properties = try #require(RawPreviewService.jpegSource(tagged)?.1)
+        let size = try #require(CaptureImageFacts.displaySize(in: properties))
+        #expect(expected.width == Int(size.width) / 2 && expected.height == Int(size.height) / 2)
+        #expect(actual.width == expected.width && actual.height == expected.height)
+
+        // Use all four colors to distinguish mirrored images and opposite turns.
+        let differences = zip(try samples(expected), try samples(actual)).map { abs(Int($0) - Int($1)) }
+        #expect(differences.max() ?? 255 <= 3)
     }
 
     @Test func preservesTheCamerasOutputCropAndUsesTheOriginalForInspection() async throws {

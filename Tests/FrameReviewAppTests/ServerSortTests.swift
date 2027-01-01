@@ -55,7 +55,7 @@ private actor SortSession: ServerSession {
     func releaseVisit() {}
     func disconnect() { releaseBatch() }
     func list(_ path: [String]) throws -> RemoteFolder { throw RemoteError("Unexpected listing") }
-    func images(_ photos: [RemotePhoto], size: Int, preferPrimary: Bool) throws -> [String: ReviewImage] { throw RemoteError("Unexpected image") }
+    func images(_ photos: [RemotePhoto], size: Int, preferPrimary: Bool, allowEmbedded: Bool) throws -> [String: ReviewImage] { throw RemoteError("Unexpected image") }
     func downloadCopies(_ photos: [RemoteDownload], to folder: URL,
                         expected: IngestDirectorySnapshot?, progress: (@Sendable (Int) async -> Void)?) throws -> [PhotoFile] {
         throw RemoteError("Unexpected download")

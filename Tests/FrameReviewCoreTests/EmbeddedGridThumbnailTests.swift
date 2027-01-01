@@ -30,6 +30,32 @@ struct EmbeddedGridThumbnailTests {
         #expect(final.pixelHeight == 384)
     }
 
+    @Test(arguments: [CGImagePropertyOrientation.up, .right, .left])
+    func trimsOnlyVerifiedPaddingAndHonorsTheChosenRevision(_ turn: CGImagePropertyOrientation) async throws {
+        let folder = try temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let url = folder.appendingPathComponent("padded.jpg")
+        let primary = try jpeg(width: 900, height: 600)
+        let pipeline = MediaPipeline()
+        for padded in [false, true] {
+            let tiny = try jpeg(width: 160, height: 120, padding: padded ? 7 : 0)
+            let data = try JPEGTestFixture.inserting([exifThumbnail(tiny, orientation: turn)], in: primary)
+            try data.write(to: url, options: .atomic)
+            let grid = request(url)
+            let preview = await pipeline.embeddedGridThumbnail(for: grid)
+            if padded {
+                let image = try #require(preview)
+                #expect(image.pixelWidth == (turn == .up ? 160 : 106))
+                #expect(image.pixelHeight == (turn == .up ? 106 : 160))
+                #expect(pipeline.peekCachedGridThumbnail(for: grid) == nil)
+                try data.write(to: url, options: .atomic)
+                #expect(await pipeline.embeddedGridThumbnail(for: grid) == nil)
+            } else {
+                #expect(preview == nil)
+            }
+        }
+    }
+
     @Test
     func skipsAbsentOrDifferentAspectEmbeddedImages() async throws {
         let folder = try temporaryFolder()
@@ -61,17 +87,19 @@ struct EmbeddedGridThumbnailTests {
     private func request(
         _ url: URL, representation: ReviewImageRepresentation = .thumbnail, isRAW: Bool = false
     ) -> ReviewImageRequest {
-        ReviewImageRequest(url: url, revision: "fixture", isRAW: isRAW,
+        ReviewImageRequest(url: url, revision: PhotoFile(url: url, kind: .raster)?.revision ?? "", isRAW: isRAW,
                            representation: representation, maximumPixelSize: 384)
     }
 
-    private func jpeg(width: Int, height: Int) throws -> Data {
+    private func jpeg(width: Int, height: Int, padding: Int = 0) throws -> Data {
         let context = try #require(CGContext(
             data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
             space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue
         ))
-        context.setFillColor(red: 0.2, green: 0.5, blue: 0.8, alpha: 1)
+        context.setFillColor(gray: 0, alpha: 1)
         context.fill(CGRect(x: 0, y: 0, width: width, height: height))
+        context.setFillColor(red: 0.2, green: 0.5, blue: 0.8, alpha: 1)
+        context.fill(CGRect(x: 0, y: padding, width: width, height: height - 2 * padding))
         let image = try #require(context.makeImage())
         let bytes = NSMutableData()
         let encoder = try #require(CGImageDestinationCreateWithData(bytes, UTType.jpeg.identifier as CFString, 1, nil))

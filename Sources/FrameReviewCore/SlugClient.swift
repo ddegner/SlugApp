@@ -167,6 +167,7 @@ public actor SlugClient {
     public private(set) var peerID = ""
     private var namespace = ""
     private var listingKey = ""
+    private var rendersEveryPreview = false
     private var generation = UUID()
 
     private let profileID: UUID?
@@ -186,6 +187,7 @@ public actor SlugClient {
         peerID = client.peerID
         session = client.session
         namespace = client.namespace
+        rendersEveryPreview = client.rendersEveryPreview
         visit = UUID()
     }
 
@@ -208,6 +210,7 @@ public actor SlugClient {
             await disconnect()
             throw RemoteError("This connection reached a different shared folder. Check the pairing with the administrator.")
         }
+        rendersEveryPreview = false
         peerID = profile.namespace
         namespace = [profile.namespace, hello.root, hello.renderer].joined(separator: "|")
         return hello
@@ -307,9 +310,11 @@ public actor SlugClient {
         return image
     }
 
-    public func images(_ photos: [RemotePhoto], size: Int, preferPrimary: Bool = false) async throws -> [String: ReviewImage] {
+    public func images(_ photos: [RemotePhoto], size: Int, preferPrimary: Bool = false,
+                       allowEmbedded: Bool = false) async throws -> [String: ReviewImage] {
         let token = generation, current = session, key = listingKey
         guard await channel.session == current else { throw RemoteError("Connection required.") }
+        if allowEmbedded && rendersEveryPreview { return [:] }
         let batch = try await media.cachedServerPreviews(photos, namespace: key, size: size, preferPrimary: preferPrimary)
         var results = batch.images
         try Task.checkCancellation()
@@ -317,14 +322,24 @@ public actor SlugClient {
         if !batch.missing.isEmpty {
             let revisions = Dictionary(uniqueKeysWithValues: batch.missing.map { ($0.id, $0.revision) })
             let request = RemoteCommand.previews(ids: batch.missing.map(\.id), size: size,
-                                                 preferPrimary: preferPrimary, revisions: revisions)
-            guard case .previews(let data) = try await command(request) else {
-                throw RemoteError("No preview response.")
-            }
-            for photo in batch.missing {
-                if let bytes = data[photo.id] {
-                    results[photo.id] = await media.serverImage(photo, namespace: key, size: size, preferPrimary: preferPrimary, received: bytes)
+                                                 preferPrimary: preferPrimary, revisions: revisions, allowEmbedded: allowEmbedded ? true : nil)
+            switch try await command(request) {
+            case .thumbnails(let thumbnails) where allowEmbedded:
+                for photo in batch.missing {
+                    try Task.checkCancellation()
+                    if let value = thumbnails[photo.id] { results[photo.id] = CameraPreview.tiny(value) }
                 }
+            case .previews(let data):
+                // Earlier workers ignore the optional hint and return the requested
+                // size. Keep that image and skip the extra pass on this connection.
+                if allowEmbedded { rendersEveryPreview = true }
+                for photo in batch.missing {
+                    if let bytes = data[photo.id] {
+                        results[photo.id] = await media.serverImage(photo, namespace: key, size: size,
+                                                                    preferPrimary: preferPrimary, received: bytes)
+                    }
+                }
+            default: throw RemoteError("No preview response.")
             }
         }
         guard generation == token, session == current else { throw CancellationError() }

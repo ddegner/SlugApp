@@ -89,6 +89,10 @@ def exercise(release, stage, keys, address):
     fixture = repo / "Tests/SlugWorkerTests/Fixtures/LinkedPreview.HIF"
     (photos / "Camera.HIF").write_bytes(fixture.read_bytes())
     (photos / "Camera.ARW").write_bytes(b"Unreadable")
+    linux = (release / "worker.oci").is_file()
+    if linux:
+        (photos / "Portrait.HIF").write_bytes(fixture.with_name("SonyPrimary.HIF").read_bytes())
+        (photos / "Portrait.ARW").write_bytes(b"Unreadable")
     install = stage / "Private share"
     records = install / "receipts"
     authorized = keys / "authorized_keys"
@@ -170,7 +174,7 @@ def exercise(release, stage, keys, address):
             key = camera["id"]
             for size in (384, 512, 1280):
                 previews = ask(reader, "previews", ids=[key], size=size)["previews"]["_0"]
-                if (release / "worker.oci").is_file():
+                if linux:
                     from io import BytesIO
                     from PIL import Image
                     with Image.open(BytesIO(base64.b64decode(previews[key]))) as image:
@@ -180,6 +184,17 @@ def exercise(release, stage, keys, address):
                         assert all(abs(x - y) <= 2 for x, y in zip(rgb, (154, 102, 52), strict=True)), rgb
                 else:
                     assert key not in previews
+            if linux:
+                # A portrait can have the right dimensions and still be upside down or mirrored.
+                key, = [p["id"] for p in rows if any(f["name"] == "Portrait.HIF" for f in p["files"])]
+                data = ask(reader, "previews", ids=[key], size=2048)["previews"]["_0"][key]
+                with Image.open(BytesIO(base64.b64decode(data))) as image:
+                    assert image.size == (1535, 2048) and image.getexif().get(274, 1) == 1
+                    corners = [image.getpixel((image.width * x // 4, image.height * y // 4))
+                               for y in (1, 3) for x in (1, 3)]
+                    expected = [(112, 206, 192), (240, 220, 123), (145, 22, 4), (102, 85, 197)]
+                    for rgb, reference in zip(corners, expected, strict=True):
+                        assert all(abs(x - y) <= 3 for x, y in zip(rgb, reference, strict=True)), corners
             print("Verified Sony HIF rendering policy through the packaged worker.", flush=True)
             preview = ask(writer, "previews", ids=[row["id"]], size=384)["previews"]["_0"][row["id"]]
             assert base64.b64decode(preview)

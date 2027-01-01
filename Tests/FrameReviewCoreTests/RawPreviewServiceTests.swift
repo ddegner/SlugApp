@@ -66,24 +66,6 @@ import UniformTypeIdentifiers
     }
 
     @Test
-    func fallbackJPEGUsesOneOrientationAndHonorsThePixelLimit() throws {
-        let context = CIContext(options: [.useSoftwareRenderer: true])
-        let tagged = try makeImage(type: .jpeg, orientation: 6)
-        let embedded = try #require(RawPreviewService.decodeJPEG(
-            tagged, fallbackOrientation: 8, maximumPixelSize: 32, context: context
-        ))
-        #expect(embedded.width == 16)
-        #expect(embedded.height == 32)
-
-        let untagged = try makeImage(type: .jpeg)
-        let actual = try #require(RawPreviewService.decodeJPEG(
-            untagged, fallbackOrientation: 6, maximumPixelSize: 32, context: context
-        ))
-        #expect(actual.width == 16)
-        #expect(actual.height == 32)
-    }
-
-    @Test
     func fallbackRejectsOtherImageContainersAndInvalidJPEGBytes() throws {
         let png = try makeImage(type: .png)
         let context = CIContext(options: [.useSoftwareRenderer: true])

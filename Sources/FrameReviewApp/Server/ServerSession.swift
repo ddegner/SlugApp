@@ -14,7 +14,7 @@ protocol ServerSession: Actor {
     func listTree(_ path: [String]) async throws -> RemoteFolder
     func rememberListing(_ folder: RemoteFolder) async
     func cachedPreview(_ photo: RemotePhoto, size: Int, preferPrimary: Bool) async -> ReviewImage?
-    func images(_ photos: [RemotePhoto], size: Int, preferPrimary: Bool) async throws -> [String: ReviewImage]
+    func images(_ photos: [RemotePhoto], size: Int, preferPrimary: Bool, allowEmbedded: Bool) async throws -> [String: ReviewImage]
     func downloadCopies(_ photos: [RemoteDownload], to folder: URL,
                         expected: IngestDirectorySnapshot?, progress: (@Sendable (Int) async -> Void)?) async throws -> [PhotoFile]
 }
@@ -73,8 +73,6 @@ extension RemotePhoto {
 /// ordered connection takes just one request at a time.
 @MainActor
 final class ServerPreviewQueue {
-    static let thumbnailBatchSize = 4
-
     private struct Request {
         let token: UUID
         let row: RemotePhoto
@@ -87,31 +85,18 @@ final class ServerPreviewQueue {
         var lookup = Lookup.none
         var needsLookup: Bool { lookup != .none }
 
+        var isTiny: Bool { priority == .tinyThumbnail }
         var isThumbnail: Bool { ServerPreviewSize(rawValue: size)?.isThumbnail == true }
+        var isVisible: Bool { isTiny || priority == .visible || priority == .preview }
 
-        var isVisible: Bool { priority == .visible || priority == .preview }
+        // While a larger reply is being reduced, let the next Fit travel.
+        var transferOrder: ReviewImagePriority { lookup == .largerReply ? .prefetch : priority }
 
-        // A larger reply can supply the waiting tile while the next Fit travels.
-        // Otherwise serve visible tiles before speculative Fit, even at startup.
-        enum TransferOrder: Comparable {
-            case prefetch, reducing, predictedFit, visible, neighbor, focus, preview
+        func sameSource(as other: Request) -> Bool {
+            isTiny == other.isTiny && size == other.size && preferPrimary == other.preferPrimary
         }
 
-        var transferOrder: TransferOrder {
-            switch priority {
-            case .prefetch: return .prefetch
-            case .visible:
-                if lookup == .largerReply { return .reducing }
-                return focused ? .focus : .visible
-            case .previewFitLookahead: return .predictedFit
-            case .previewLookahead: return .neighbor
-            case .preview: return .preview
-            }
-        }
-
-        func sameRendition(as other: Request) -> Bool {
-            size == other.size && preferPrimary == other.preferPrimary && row == other.row
-        }
+        func sameRendition(as other: Request) -> Bool { sameSource(as: other) && row == other.row }
     }
 
     private final class Lane {
@@ -184,6 +169,11 @@ final class ServerPreviewQueue {
 
     func image(_ row: RemotePhoto, size: Int, priority: ReviewImagePriority, preferPrimary: Bool = false,
                focused: Bool = false) async throws -> ReviewImage? {
+        // A tile can join or borrow a real rendition already on the way.
+        // Register for that reply immediately instead of queuing a placeholder behind it.
+        if priority == .tinyThumbnail, lanes.contains(where: { lane in
+            lane.active.contains { !$0.isTiny && $0.row == row && $0.preferPrimary == preferPrimary }
+        }) { return nil }
         let token = UUID()
         return try await withTaskCancellationHandler {
             try Task.checkCancellation()
@@ -191,7 +181,7 @@ final class ServerPreviewQueue {
                 var request = Request(token: token, row: row, size: size, preferPrimary: preferPrimary,
                                       focused: focused, priority: priority, reply: continuation)
                 if let lane = lanes.first(where: { lane in
-                    lane.active.contains { $0.size == size && $0.preferPrimary == preferPrimary && matches($0.row, row) }
+                    lane.active.contains { $0.sameSource(as: request) && matches($0.row, row) }
                 }) {
                     lane.active.append(request)
                 } else {
@@ -296,27 +286,26 @@ final class ServerPreviewQueue {
                 if token == generation { lane.running = nil; schedule() }
             }
             guard let first = waiting.lazy.filter({ self.lane(for: $0) === lane }).max(by: {
-                $0.transferOrder < $1.transferOrder
+                $0.transferOrder == $1.transferOrder
+                    ? !$0.focused && $1.focused : $0.transferOrder < $1.transferOrder
             }) else { return }
             if first.isVisible && !first.isThumbnail { startReader() }
-            func sameSource(_ request: Request) -> Bool {
-                request.size == first.size && request.preferPrimary == first.preferPrimary
-            }
             // Choose the highest-priority work before attaching viewers. A
             // prefetch or reference pane may have asked for the same row first.
             // The first useful tile should not wait for the entire screen.
             // Small following batches let Fit or a save take the next turn.
             var rows = [first.row]
             if inspectionMedia == nil, first.isThumbnail, !first.focused {
-                for request in waiting where request.transferOrder == first.transferOrder && sameSource(request) {
+                let limit = first.isTiny ? SlugWire.thumbnailLimit : MediaPipeline.thumbnailBatchSize
+                for request in waiting where request.transferOrder == first.transferOrder && first.sameSource(as: request) {
                     if !rows.contains(where: { $0.id == request.row.id }) { rows.append(request.row) }
-                    if rows.count == Self.thumbnailBatchSize { break }
+                    if rows.count == limit { break }
                 }
             }
             let requests = waiting
             waiting.removeAll(keepingCapacity: true)
             for request in requests {
-                if sameSource(request), rows.contains(where: { self.matches($0, request.row) }) { lane.active.append(request) }
+                if first.sameSource(as: request), rows.contains(where: { self.matches($0, request.row) }) { lane.active.append(request) }
                 else { waiting.append(request) }
             }
             do {
@@ -326,10 +315,11 @@ final class ServerPreviewQueue {
                     images = [first.row.id: image]
                 } else {
                     checkWaitingPreviews()
-                    images = try await lane.client.images(rows, size: first.size, preferPrimary: first.preferPrimary)
+                    images = try await lane.client.images(rows, size: first.size, preferPrimary: first.preferPrimary,
+                                                          allowEmbedded: first.isTiny)
                 }
                 guard token == generation else { return }
-                if inspectionMedia == nil, first.size > ServerPreviewSize.smallThumbnail.rawValue {
+                if inspectionMedia == nil, !first.isTiny, first.size > ServerPreviewSize.smallThumbnail.rawValue {
                     for i in waiting.indices {
                         let pending = waiting[i]
                         if pending.isVisible, pending.isThumbnail, pending.size < first.size,
@@ -342,7 +332,7 @@ final class ServerPreviewQueue {
                 }
                 // A watch or edit may have advanced the main worker's listing.
                 // Keep successful rows and retry only missing ones on the main connection.
-                if lane === thumbnails, lane.active.contains(where: { images[$0.row.id] == nil }) {
+                if lane === thumbnails, !first.isTiny, lane.active.contains(where: { images[$0.row.id] == nil }) {
                     waiting.insert(contentsOf: lane.active.filter { images[$0.row.id] == nil }, at: 0)
                     lane.active.removeAll { images[$0.row.id] == nil }
                     closeReader()

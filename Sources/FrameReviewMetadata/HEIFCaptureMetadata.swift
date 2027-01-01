@@ -11,7 +11,7 @@ package enum HEIFCaptureMetadata {
     package static func exifTIFF(
         in reader: BMFFCaptureReader, boxes: [BMFFCaptureReader.Box], primaryDescriptionsOnly: Bool = true
     ) throws -> Data? {
-        guard let data = try metadata(.exif, in: reader, boxes: boxes, primaryDescriptionsOnly: primaryDescriptionsOnly)
+        guard let data = try metadata(.exif, in: reader, boxes: boxes, primaryDescriptionsOnly: primaryDescriptionsOnly)?.data
         else { return nil }
         var header = Cursor(data)
         // The offset is relative to the payload after the four-byte offset itself.
@@ -59,7 +59,7 @@ package enum HEIFCaptureMetadata {
         in reader: BMFFCaptureReader, boxes: [BMFFCaptureReader.Box], stripsPacketTerminator: Bool = true,
         primaryDescriptionsOnly: Bool = true
     ) throws -> Data? {
-        guard let packet = try metadata(.xmp, in: reader, boxes: boxes, primaryDescriptionsOnly: primaryDescriptionsOnly)
+        guard let packet = try metadata(.xmp, in: reader, boxes: boxes, primaryDescriptionsOnly: primaryDescriptionsOnly)?.data
         else { return nil }
         // Some Apple HEIF files include a C terminator after their UTF-8 XML.
         // An interior NUL can be part of a UTF-16 or UTF-32 document.
@@ -69,22 +69,71 @@ package enum HEIFCaptureMetadata {
         return packet
     }
 
+    /// The Sony JPEG carries no transform of its own. Read the spatial properties
+    /// actually attached to the primary, never those of a tile or a second preview.
+    static func sonyThumbnail(in source: any RandomAccessByteSource) throws -> CameraThumbnail? {
+        let camera = try CameraHeader.read(source, suffix: "hif")
+        guard camera.make == "SONY", camera.model == "ILCE-7RM5" else { return nil }
+        let reader = BMFFCaptureReader(file: source)
+        let boxes = try reader.boxes(in: 0..<reader.length)
+        guard let item = try metadata(.thumbnail, in: reader, boxes: boxes, primaryDescriptionsOnly: true),
+              let properties = try unique("iprp", in: item.children) else { return nil }
+        let tables = try reader.boxes(in: properties.payload)
+        guard let definitions = try unique("ipco", in: tables),
+              let associations = try unique("ipma", in: tables) else { return nil }
+        let list = try reader.boxes(in: definitions.payload)
+        var map = Cursor(try smallPayload(of: associations, in: reader, maximum: maximumTableBytes))
+        // Only the camera's short ID and one-byte property index layout.
+        guard try map.version() == 0 else { return nil }
+        let count = try map.read(4)
+        guard count <= maximumEntries else { return nil }
+        var linked = [UInt64: [Box]]()
+        for _ in 0..<count {
+            let id = try map.read(2)
+            let n = try map.read(1)
+            guard id == item.primary || id == item.id else { try map.skip(Int(n)); continue }
+            guard linked[id] == nil else { return nil }
+            linked[id] = []
+            for _ in 0..<n {
+                let index = Int(try map.read(1) & 0x7f)
+                guard index > 0, index <= list.count else { return nil }
+                linked[id]?.append(list[index - 1])
+            }
+        }
+        guard map.remaining == 0, let main = linked[item.primary], main.count == 3,
+              let tiny = linked[item.id], tiny.count == 1, try unique("ispe", in: tiny) != nil,
+              try unique("pixi", in: main) != nil, let size = try unique("ispe", in: main),
+              let rotation = try unique("irot", in: main), rotation.payload.count == 1,
+              let turn = try reader.read(rotation.payload).first, turn < 4 else { return nil }
+        var dimensions = Cursor(try smallPayload(of: size, in: reader, maximum: 12))
+        guard try dimensions.version() == 0 else { return nil }
+        return try CameraThumbnail(jpeg: item.data, width: Int(dimensions.read(4)), height: Int(dimensions.read(4)),
+                                   orientation: [1, 8, 3, 6][Int(turn)])
+    }
+
     private enum Kind {
-        case exif
-        case xmp
+        case exif, xmp, thumbnail
 
         var code: UInt32 {
-            BMFFCaptureReader.code(self == .exif ? "Exif" : "mime")
+            switch self {
+            case .exif: BMFFCaptureReader.code("Exif")
+            case .xmp: BMFFCaptureReader.code("mime")
+            case .thumbnail: BMFFCaptureReader.code("jpeg")
+            }
         }
 
         var maximumBytes: Int {
-            self == .exif ? 4 * 1024 * 1024 : TIFFXMPDirectory.packetLimit
+            switch self {
+            case .exif: 4 * 1024 * 1024
+            case .xmp: TIFFXMPDirectory.packetLimit
+            case .thumbnail: CameraThumbnail.byteLimit
+            }
         }
     }
 
     private static func metadata(
         _ kind: Kind, in reader: BMFFCaptureReader, boxes: [Box], primaryDescriptionsOnly: Bool
-    ) throws -> Data? {
+    ) throws -> (data: Data, primary: UInt64, id: UInt64, children: [Box])? {
         guard try hasStillImageBrand(boxes, in: reader) else { throw ParseError.invalid }
         guard let meta = try unique("meta", in: boxes) else { return nil }
         var header = Cursor(try prefix(4, of: meta, in: reader))
@@ -116,7 +165,8 @@ package enum HEIFCaptureMetadata {
         let sources = earlierMatches.map { Set($0.keys) } ?? Set(descriptions.keys)
         guard !sources.isEmpty else { return nil }
         let itemReferences = try reader.boundedPayload(of: references, maximum: maximumTableBytes)
-        let links = try linksToPrimary(primaryID, candidateSources: sources, in: itemReferences)
+        let links = try linksToPrimary(primaryID, candidateSources: sources, in: itemReferences,
+                                       reference: kind == .thumbnail ? "thmb" : "cdsc")
         var selected: (id: UInt64, readable: Bool)?
         for (id, count) in links {
             let readable: Bool?
@@ -170,7 +220,7 @@ package enum HEIFCaptureMetadata {
         for range in ranges {
             packet.append(try reader.read(range))
         }
-        return packet
+        return (packet, primaryID, selected.id, children)
     }
 
     private static func hasStillImageBrand(_ boxes: [Box], in reader: BMFFCaptureReader) throws -> Bool {
@@ -248,7 +298,7 @@ package enum HEIFCaptureMetadata {
     }
 
     private static func linksToPrimary(
-        _ primaryID: UInt64, candidateSources: Set<UInt64>, in itemReferences: BoundedPayload
+        _ primaryID: UInt64, candidateSources: Set<UInt64>, in itemReferences: BoundedPayload, reference: String
     ) throws -> [UInt64: Int] {
         let start = itemReferences.range.lowerBound
         var header = Cursor(try itemReferences.read(start..<(start + 4)))
@@ -256,7 +306,7 @@ package enum HEIFCaptureMetadata {
         guard version <= 1 else { throw ParseError.invalid }
         let idWidth = version == 0 ? 2 : 4
         let references = try itemReferences.boxes(startingAt: start + 4)
-        let describes = BMFFCaptureReader.code("cdsc")
+        let describes = BMFFCaptureReader.code(reference)
         var links: [UInt64: Int] = [:]
         for reference in references where reference.type == describes {
             var targets = Cursor(try itemReferences.read(reference.payload))

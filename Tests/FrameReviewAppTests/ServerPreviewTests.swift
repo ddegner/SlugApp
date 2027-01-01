@@ -218,6 +218,41 @@ extension ServerSessionTests {
         }
     }
 
+    @Test func tinyPairedTileIsTemporaryAndCannotSatisfyASharpRequest() async throws {
+        try await fixture { root, workspace, session, server in
+            let url = root.appending(path: "A0.jpg")
+            let context = try #require(CGContext(data: nil, width: 1200, height: 900, bitsPerComponent: 8,
+                bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+            let writer = try #require(CGImageDestinationCreateWithURL(url as CFURL, "public.jpeg" as CFString, 1, nil))
+            CGImageDestinationAddImage(writer, try #require(context.makeImage()),
+                [kCGImageDestinationEmbedThumbnail: true, kCGImagePropertyOrientation: 6] as CFDictionary)
+            try #require(CGImageDestinationFinalize(writer))
+            try Data("unreadable".utf8).write(to: root.appending(path: "A0.ARW"))
+            server.open([])
+            try await eventually { !server.loading && server.connected }
+            let tab = server.tab, media = workspace.media
+            let pair = try #require(tab.focused)
+            let sheet = reviewRequest(pair, representation: .thumbnail, pixels: 384, pairedJPEG: true)
+            let raw = reviewRequest(pair, representation: .thumbnail, pixels: 384, pairedJPEG: false)
+            await session.renderPreviews(using: media, withCache: true)
+            await session.holdPreviews([384])
+            #expect(await media.embeddedGridThumbnail(for: raw) == nil)
+            let tile = PhotoTile(nibName: nil, bundle: nil)
+            tile.show(capture: pair, request: sheet, selected: false, focused: true,
+                      workspace: workspace, lease: tab.lease, tab: tab)
+            try await waitForPreview { await session.previews == [384] }
+            let tiny = try #require(tile.thumbnailImage)
+            #expect(tiny.width < tiny.height && tiny.height <= 192)
+            #expect(tile.imageState == .needsLoad && media.peekCachedGridThumbnail(for: sheet) == nil)
+            #expect(await session.tinyGroups.count == 1)
+            await session.holdPreviews([])
+            try await eventually { tile.imageState == .displayed }
+            #expect(tile.thumbnailImage?.height == 384 && tile.thumbnailImage?.width == 288)
+            #expect(media.peekCachedGridThumbnail(for: sheet)?.image === tile.thumbnailImage)
+            #expect(await session.readerAttempts == 0)
+        }
+    }
+
     @Test func borrowedThumbnailsStopAtReuseAndCannotCrossPhotoOrSource() async throws {
         try await fixture(count: 2) { root, workspace, session, server in
             try portrait(at: root.appending(path: "A0.jpg"))
@@ -480,7 +515,7 @@ extension ServerSessionTests {
         #expect(local.ahead == 36 && local.behind == 5)
     }
 
-    @Test func visibleMissPassesPredictedFitAndKeepsNearestThumbnailsFirst() async throws {
+    @Test func visibleMissPassesBothNearbyThumbnailsAndPredictedFit() async throws {
         try await fixture(count: 5) { _, workspace, session, server in
             let rows = try server.tab.visible.map { photo in try #require(server.rows[photo.id]) }
             let queue = ServerPreviewQueue(client: session)
@@ -496,7 +531,7 @@ extension ServerSessionTests {
             try await waitForPreview { await session.cacheChecks == 2 }
             await session.holdPreviews([])
             for task in [busy, far, tile, near, focus] { #expect(try await task.value != nil) }
-            #expect(await session.previews == [2048, 2048, 384, 512, 1280])
+            #expect(await session.previews == [2048, 2048, 512, 384, 1280])
         }
     }
 

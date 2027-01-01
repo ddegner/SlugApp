@@ -123,10 +123,7 @@ public struct CameraHeader: Sendable, Codable, Equatable {
             return value
         }
         func integer(_ tag: UInt16, in directory: TIFFEditorial.Directory) -> Int? {
-            guard case .present(let row, let type, 1, let value) = TIFFEditorial.field(tag, in: directory.entries, order: order)
-            else { return nil }
-            if type == 3 { return directory.entries.withUnsafeBytes { Int(order.uint16($0, at: row + 8)) } }
-            return type == 4 ? value : nil
+            TIFFEditorial.integer(tag, in: directory, order: order)
         }
         func dimensions(_ w: UInt16, _ h: UInt16, in directory: TIFFEditorial.Directory) -> (Int, Int)? {
             guard let x = integer(w, in: directory), let y = integer(h, in: directory), x > 0, y > 0 else { return nil }

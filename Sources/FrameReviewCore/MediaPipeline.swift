@@ -19,10 +19,12 @@ public enum ReviewImageRepresentation: String, Hashable, Sendable {
 }
 
 public enum ReviewImagePriority: Int, Comparable, Sendable {
+    // Shared by file reads and server transfers, in increasing priority.
     case prefetch
-    case visible
     case previewFitLookahead
     case previewLookahead
+    case visible
+    case tinyThumbnail
     case preview
 
     fileprivate var isSpeculative: Bool {
@@ -259,6 +261,7 @@ public struct ReviewImage: Sendable {
     fileprivate init(
         image: CGImage, source: ReviewImageSource, isNativeResolution: Bool = false, decoderBuild: String? = nil,
         skipsDiskCache: Bool = false, cameraFrame: CGRect? = nil,
+/// Pixels are upright at the renderer boundary. Views and cache hits never apply file orientation again.
         server: (request: ReviewImageRequest, origin: ServerOrigin)? = nil
     ) {
         self.server = server
@@ -364,6 +367,7 @@ public actor MediaPipeline {
         let useLocalGridParallelism: Bool
         let cacheResult: Bool
         let continuation: CheckedContinuation<ReviewImage, any Error>
+    public static let thumbnailBatchSize = 4
     }
 
     private struct Job {
@@ -833,11 +837,16 @@ public actor MediaPipeline {
         memory.withLock { $0.thumbnail(for: request) }
     }
 
-    /// Loads a provisional photo from the JPEG's existing thumbnail, without decoding its primary image.
+    /// Only a blank grid tile asks for this pass. It never fills a cache entry.
     public nonisolated func embeddedGridThumbnail(for request: ReviewImageRequest) async -> ReviewImage? {
-        guard request.representation == .thumbnail, !request.isRAW, request.url.isFileURL,
-              JPEGXMPLayout.hasJPEGExtension(request.url), !Task.isCancelled
-        else { return nil }
+        let suffix = request.url.pathExtension.lowercased()
+        guard request.representation == .thumbnail, !request.isRAW, !Task.isCancelled,
+              MediaFileKind.isJPEGExtension(suffix) || suffix == "hif" else { return nil }
+        if request.url.scheme == "slug" {
+            guard let source = remoteSource.withLock({ $0 }) else { return nil }
+            return try? await source(request, .tinyThumbnail)
+        }
+        guard request.url.isFileURL else { return nil }
 
         let cancelled = OSAllocatedUnfairLock(initialState: false)
         let result: ReviewImage? = await withTaskCancellationHandler {
@@ -967,7 +976,7 @@ public actor MediaPipeline {
                 if useLocalGridParallelism { localGridWorkers += 1 }
                 switch priority {
                 case .preview: queue = previewQueue
-                case .visible: queue = gridQueue
+                case .visible, .tinyThumbnail: queue = gridQueue
                 case .prefetch, .previewLookahead, .previewFitLookahead: queue = prefetchQueue
                 }
             }
@@ -1031,7 +1040,7 @@ public actor MediaPipeline {
         guard activeWorkers < limit + 1 else { return false }
         switch priority {
         case .preview: return activeWorkers - gridWorkers < 3
-        case .visible: return gridWorkers < limit
+        case .visible, .tinyThumbnail: return gridWorkers < limit
         case .previewFitLookahead: return gridWorkers < limit && fitLookaheadWorkers < previewFitLookaheadWorkerLimit
         case .prefetch, .previewLookahead: return gridWorkers < 1
         }
@@ -1159,37 +1168,11 @@ public actor MediaPipeline {
     }
 
     private static func decodeEmbeddedGridThumbnail(_ request: ReviewImageRequest) -> ReviewImage? {
-        let readOptions = [kCGImageSourceShouldCache: false] as CFDictionary
-        guard let source = CGImageSourceCreateWithURL(request.url as CFURL, readOptions),
-              let type = CGImageSourceGetType(source), CFEqual(type, UTType.jpeg.identifier as CFString),
-              CGImageSourceGetCount(source) > 0
-        else { return nil }
-
-        let index = CGImageSourceGetPrimaryImageIndex(source)
-        let pixelLimit = min(192, request.maximumPixelSize)
-        let options: [CFString: Any] = [
-            kCGImageSourceCreateThumbnailFromImageAlways: false,
-            kCGImageSourceCreateThumbnailFromImageIfAbsent: false,
-            kCGImageSourceCreateThumbnailWithTransform: true,
-            kCGImageSourceShouldCacheImmediately: true,
-            kCGImageSourceThumbnailMaxPixelSize: pixelLimit,
-        ]
-        guard let image = CGImageSourceCreateThumbnailAtIndex(source, index, options as CFDictionary),
-              image.width > 0, image.height > 0, max(image.width, image.height) <= pixelLimit,
-              image.bitsPerComponent <= 8,
-              let properties = CGImageSourceCopyPropertiesAtIndex(source, index, readOptions) as? [CFString: Any],
-              (properties[kCGImagePropertyDepth] as? Int ?? 8) <= 8,
-              let width = properties[kCGImagePropertyPixelWidth] as? Int, width > 0,
-              let height = properties[kCGImagePropertyPixelHeight] as? Int, height > 0
-        else { return nil }
-
-        let orientation = properties[kCGImagePropertyOrientation] as? Int ?? 1
-        let rotates = (5...8).contains(orientation)
-        let expectedAspect = rotates ? Double(height) / Double(width) : Double(width) / Double(height)
-        let embeddedAspect = Double(image.width) / Double(image.height)
-        // Some embedded thumbnails describe a different crop than the primary image.
-        guard abs(embeddedAspect / expectedAspect - 1) <= 0.05 else { return nil }
-        return ReviewImage(image: image, source: .raster)
+        guard let file = PhotoFile(url: request.url, kind: .raster), file.revision == request.revision,
+              let tiny = CaptureMetadataFile.readFile(file.url, extracting: {
+                  try CameraThumbnail.read($0, suffix: file.url.pathExtension.lowercased())
+              }), file.isCurrent() else { return nil }
+        return CameraPreview.tiny(tiny)
     }
 
     fileprivate static func hasJPEGStart(at url: URL) -> Bool? {
@@ -1241,17 +1224,10 @@ public actor MediaPipeline {
             if let inspected = request.inspectedDimensions, nativeDimensions != inspected {
                 return .failed(.imageUnavailable)
             }
-            // Use the primary for every HIF size. ImageIO can render a
-            // linked Sony thumbnail with different shadow detail.
-            let options: [CFString: Any] = [
-                kCGImageSourceCreateThumbnailFromImageAlways: !request.isRAW,
-                kCGImageSourceCreateThumbnailWithTransform: true,
-                kCGImageSourceShouldCacheImmediately: true,
-                kCGImageSourceThumbnailMaxPixelSize: request.decodePixelSize
-            ]
-            if let decoded = CGImageSourceCreateThumbnailAtIndex(
-                source, index, options as CFDictionary
-            ) {
+            func render() -> CGImage? {
+                CameraImageIO.render(source, index: index, isRAW: request.isRAW, maximum: request.decodePixelSize)
+            }
+            if let decoded = render() {
                 // A truncated HIF can report a complete CGImage but no pixels.
                 if request.url.pathExtension.lowercased() == "hif", decoded.dataProvider?.data == nil {
                     return .failed(.imageUnavailable)
@@ -1271,7 +1247,7 @@ public actor MediaPipeline {
                            source, index, [kCGImageSourceShouldCache: false] as CFDictionary
                        ) as? [CFString: Any],
                        let orientation = properties[kCGImagePropertyOrientation] as? Int, (2...8).contains(orientation),
-                       let retry = CGImageSourceCreateThumbnailAtIndex(source, index, options as CFDictionary),
+                       let retry = render(),
                        retry.bytesPerRow * retry.height <= request.reservation,
                        retry.bitsPerComponent == decoded.bitsPerComponent, retry.bitsPerPixel == decoded.bitsPerPixel,
                        let colorSpace = decoded.colorSpace, let retryColorSpace = retry.colorSpace,

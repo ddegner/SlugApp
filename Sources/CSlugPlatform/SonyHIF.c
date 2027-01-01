@@ -111,15 +111,15 @@ VipsImage *slug_sony_hif(int fd, int64_t length, int size, const void *prefix, s
     struct heif_image_handle *main = NULL, *thumb = NULL;
     struct heif_decoding_options *options = NULL;
     struct heif_image *decoded = NULL;
-    VipsImage *pixels = NULL, *active = NULL, *rotated = NULL, *result = NULL;
-    heif_context_set_max_decoding_threads(ctx, 2);
+    VipsImage *pixels = NULL, *active = NULL, *result = NULL;
+    heif_context_set_max_decoding_threads(ctx, 4);
     heif_context_set_maximum_image_size_limit(ctx, 8448);
     if (heif_context_read_from_reader(ctx, &reader, &source, NULL).code ||
         heif_context_get_primary_image_handle(ctx, &main).code || !supported(main)) goto done;
     int width = heif_image_handle_get_ispe_width(main), height = heif_image_handle_get_ispe_height(main);
     if (!((width == 8448 && height == 6336) || (width == 5552 && height == 4160))) goto done;
     int ccw = rotation(ctx, main);
-    if (ccw < 0) goto done;
+    if (ccw < 0 || ccw > 270 || ccw % 90) goto done;
     if (embedded) {
         thumb = camera_preview(main);
         if (size > 1440 || !thumb || rotation(ctx, thumb) != ccw || !supported(thumb)) goto done;
@@ -131,7 +131,10 @@ VipsImage *slug_sony_hif(int fd, int64_t length, int size, const void *prefix, s
     // Both sizes must match the unmodified ImageIO primary. Keep the
     // container range when Sony's HEVC bitstream disagrees with it.
     options->autocorrect_broken_input = 0;
-    options->ignore_transformations = embedded;
+    options->decoder_id = "ffmpeg";
+    // Both sources use sensor coordinates. Rotating 4:2:2 before scaling
+    // would expand the chroma planes at full resolution.
+    options->ignore_transformations = 1;
     if (heif_decode_image(thumb ? thumb : main, &decoded, heif_colorspace_RGB,
                           heif_chroma_interleaved_RGB, options).code) goto done;
     struct heif_error warnings[4];
@@ -141,12 +144,7 @@ VipsImage *slug_sony_hif(int fd, int64_t length, int size, const void *prefix, s
     for (int i = 0; i < count; ++i)
         if (warnings[i].subcode != heif_suberror_NCLX_colr_VUI_mismatch) goto done;
     int w = heif_image_get_primary_width(decoded), h = heif_image_get_primary_height(decoded);
-    int portrait = ccw % 180 != 0;
-    if (embedded) {
-        // These camera previews have padding on the right and bottom.
-        // Crop in sensor order, then rotate once. A primary is already oriented.
-        if (w != 1472 || h != 1088) goto done;
-    } else if (w != (portrait ? height : width) || h != (portrait ? width : height)) goto done;
+    if (w != (embedded ? 1472 : width) || h != (embedded ? 1088 : height)) goto done;
 
     int stride = 0;
     const uint8_t *rgb = heif_image_get_plane_readonly(decoded, heif_channel_interleaved, &stride);
@@ -155,18 +153,21 @@ VipsImage *slug_sony_hif(int fd, int64_t length, int size, const void *prefix, s
     if (!pixels) goto done;
     g_object_set_data_full(G_OBJECT(pixels), "slug-heif", decoded, release_pixels);
     decoded = NULL;
+    // Trim the linked image's right and bottom padding. Match the primary
+    // aspect ratio, including 5552 × 4160 at 1280 × 959.
     if (vips_extract_area(pixels, &active, 0, 0, embedded ? 1440 : w, embedded ? 1080 : h, NULL)) goto done;
-    if (embedded && ccw) {
-        VipsAngle angle = ccw == 90 ? VIPS_ANGLE_D270 : ccw == 270 ? VIPS_ANGLE_D90 : VIPS_ANGLE_D180;
-        if (vips_rot(active, &rotated, angle, NULL)) goto done;
-    }
-    // Match the primary aspect ratio, including 5552 x 4160 at 1280 x 959.
+    // Only the serialized primary gets the full worker budget. Leave
+    // concurrent thumbnails and other formats at their existing limits.
+    if (!embedded) vips_image_set_int(active, VIPS_META_CONCURRENCY, 4);
     int short_edge = (size * height + width / 2) / width;
-    if (vips_thumbnail_image(rotated ? rotated : active, &result, portrait ? short_edge : size,
-                             "height", portrait ? size : short_edge, "size", VIPS_SIZE_FORCE, NULL))
+    if (vips_thumbnail_image(active, &result, size, "height", short_edge, "size", VIPS_SIZE_FORCE, NULL)) {
         result = NULL;
+        goto done;
+    }
+    // HEIF counts counterclockwise turns. Use the worker's common EXIF finish.
+    static const int exif[] = {1, 8, 3, 6};
+    vips_image_set_int(result, VIPS_META_ORIENTATION, exif[ccw / 90]);
 done:
-    VIPS_UNREF(rotated);
     VIPS_UNREF(active);
     VIPS_UNREF(pixels);
     if (decoded) heif_image_release(decoded);

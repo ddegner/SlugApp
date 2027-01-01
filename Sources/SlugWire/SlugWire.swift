@@ -41,11 +41,12 @@ public enum SlugWire {
         throw RemoteError("Slug \(app) and Slug Server \(server) are incompatible. \(action) to \(required).x.")
     }
     #if os(Linux)
-    public static let renderer = "fit-srgb-8-linux"
+    public static let renderer = "fit-srgb-9-linux"
     #else
-    public static let renderer = "fit-srgb-8-mac"
+    public static let renderer = "fit-srgb-9-mac"
     #endif
     public static let maxEditCount = 2_000
+    public static let thumbnailLimit = 16
     public static let fieldBatch = 32
     public static let factsBatch = 12
     public static let historyBatch = 256
@@ -279,7 +280,9 @@ public enum RemoteCommand: Codable, Sendable {
     case camera(ids: [String], preferJPEG: Bool)
     case marks(ids: [String], order: [String])
     case fields(ids: [String], order: [String])
-    case previews(ids: [String], size: Int, preferPrimary: Bool? = nil, revisions: [String: String]? = nil)
+    // Without explicit permission only a finished rendition can answer.
+    case previews(ids: [String], size: Int, preferPrimary: Bool? = nil, revisions: [String: String]? = nil,
+                  allowEmbedded: Bool? = nil)
     case copyParent(path: [String], retaining: [UUID]? = nil)
     case beginFolder(job: UUID, source: [String], base: [String], operation: RemoteFolderOperation)
     case listTrash
@@ -322,6 +325,7 @@ public enum RemoteReply: Codable, Sendable {
     case camera([String: RemoteCameraFacts])
     case fields([String: RemoteFields])
     case previews([String: Data])
+    case thumbnails([String: CameraThumbnail])
     case chunk(Data, end: Bool)
     case templateFacts([String: RemoteTemplateFacts])
     case templateProgress(RemoteMetadataProgress)

@@ -79,6 +79,13 @@ package enum TIFFEditorial {
         }
     }
 
+    static func integer(_ tag: UInt16, in directory: Directory, order: TIFFByteOrder) -> Int? {
+        guard case .present(let row, let type, 1, let value) = field(tag, in: directory.entries, order: order)
+        else { return nil }
+        if type == 3 { return directory.entries.withUnsafeBytes { Int(order.uint16($0, at: row + 8)) } }
+        return type == 4 ? value : nil
+    }
+
     package static func hasContentCredentials(header: Header, root: Directory, read: ReadRange) -> Bool {
         let order = header.order
         var pending = [header.offset]

@@ -18,6 +18,7 @@
 #include <vector>
 
 #include <libraw/libraw.h>
+#include "../CSlugPlatform/RawOrientation.h"
 
 namespace {
 constexpr uint64_t protocolVersion = 3;
@@ -76,8 +77,8 @@ void setPositive(xpc_object_t reply, const char *key, double value) {
 }
 
 void setOrientation(xpc_object_t reply, int flip) {
-    static constexpr uint64_t orientations[] = {1, 2, 4, 3, 5, 8, 6, 7};
-    if (flip >= 0 && flip < 8) xpc_dictionary_set_uint64(reply, "orientation", orientations[flip]);
+    if (int orientation = slug_raw_orientation(flip))
+        xpc_dictionary_set_uint64(reply, "orientation", orientation);
 }
 
 // Inspect the camera's index without copying the entire RAW or developing its pixels.

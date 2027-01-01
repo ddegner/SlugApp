@@ -136,8 +136,8 @@ final class GridController: NSViewController, NSCollectionViewDelegate {
     private let scroll = GridScrollView()
     private let layout: OriginalAspectLayout
     private var data: NSCollectionViewDiffableDataSource<Int, String>!
-    private var prefetch: [String: Task<Void, Never>] = [:]
-    private var prefetchRendition: ThumbnailRendition?
+    // Positions still to visit in this filtered sheet, independent of cache eviction.
+    private var remainingThumbnails = IndexSet()
     private var viewportPrefetch: Task<Void, Never>?
     private var lastPrefetchViewport: CGRect?
     private var lastScrollSample: (y: CGFloat, time: TimeInterval)?
@@ -477,7 +477,7 @@ final class GridController: NSViewController, NSCollectionViewDelegate {
                 )
             }
             #endif
-            cancelImagePrefetch()
+            viewportPrefetch?.cancel()
             sheet.cancelArrangementPointer()
             layoutGeneration = generation
             if changedIngestPresentation {
@@ -531,10 +531,7 @@ final class GridController: NSViewController, NSCollectionViewDelegate {
         )
         #endif
         revealPendingFocus()
-        if changedItems || changedSize {
-            scheduleViewportRatings()
-            scheduleViewportPrefetch()
-        }
+        if changedItems || changedSize { scheduleViewportRatings() }
     }
 
     private func gridItemIDs() -> [String] {
@@ -814,7 +811,6 @@ final class GridController: NSViewController, NSCollectionViewDelegate {
         cancelViewportRatings()
         viewportPrefetch?.cancel()
         viewportPrefetch = nil
-        cancelImagePrefetch()
     }
 
     private func requestPinchFrame(_ pinch: ThumbnailPinch) {
@@ -1101,13 +1097,17 @@ final class GridController: NSViewController, NSCollectionViewDelegate {
         let rendition = thumbnailRendition()
         let marks = workspace.marksStore.tileRevision
         let rename = workspace.transferWorkflow.renames.map(ObjectIdentifier.init)
-        let selectionOnly = !itemsChanged && visibleThumbnailRendition == rendition &&
-            visibleMarks == marks && visibleRename == rename && visibleCaptureGeneration == tab.captureGeneration
+        let imagesChanged = itemsChanged || visibleThumbnailRendition != rendition ||
+            visibleCaptureGeneration != tab.captureGeneration
+        let selectionOnly = !imagesChanged && visibleMarks == marks && visibleRename == rename
+        if imagesChanged {
+            remainingThumbnails = IndexSet(integersIn: gridIDs.indices)
+            scheduleViewportPrefetch()
+        }
         visibleMarks = marks
         visibleRename = rename
         visibleCaptureGeneration = tab.captureGeneration
         visibleThumbnailRendition = rendition
-        reconcileImagePrefetch(for: rendition)
         refreshMounts(force: true)
         let selected = tab.selection
         let focus = tab.focus
@@ -1219,97 +1219,87 @@ final class GridController: NSViewController, NSCollectionViewDelegate {
         (item as? PhotoTile)?.cancelVisible()
     }
 
-    func prefetchThumbnails(at indexPaths: [IndexPath], limit: Int) {
-        guard allowsThumbnailWork, thumbnailZoomPreview == nil else { return }
-        let rendition = thumbnailRendition()
-        reconcileImagePrefetch(for: rendition)
-        let pipeline = workspace.media
-        let lease = self.lease
-        var remaining = limit - prefetch.count
-        for index in indexPaths {
-            guard remaining > 0 else { break }
-            guard let id = data.itemIdentifier(for: index), prefetch[id] == nil,
-                  let capture = tab.byID[id] else { continue }
-            let request = reviewRequest(
-                capture, representation: .thumbnail, pixels: rendition.pixels, pairedJPEG: rendition.pairedJPEG
-            )
-            if pipeline.peekCachedGridThumbnail(for: request) != nil {
-                continue
-            }
-            remaining -= 1
-            #if FRAME_REVIEW_PROFILE_PREVIEW
-            profileThumbnail("prefetch", capture)
-            #endif
-            prefetch[id] = Task(priority: .utility) { [weak self] in
-                _ = try? await pipeline.image(for: request, priority: .prefetch)
-                withExtendedLifetime(lease) {}
-                guard !Task.isCancelled, let self else { return }
-                prefetch.removeValue(forKey: id)
-
-            }
-        }
-    }
-
     func cancelPrefetch() {
         viewportPrefetch?.cancel()
         viewportPrefetch = nil
         lastPrefetchViewport = nil
         lastScrollSample = nil
         lastSweepTime = nil
-        cancelImagePrefetch()
         cancelViewportRatings()
         if !contactSheetSplitIsResizing { clearContactSheetSplitRendition() }
     }
 
-    private func reconcileImagePrefetch(for rendition: ThumbnailRendition) {
-        guard prefetchRendition != rendition else { return }
-        cancelImagePrefetch()
-        prefetchRendition = rendition
-    }
-
-    private func cancelImagePrefetch() {
-        for task in prefetch.values { task.cancel() }
-        prefetch.removeAll()
-    }
-
     private func scheduleViewportPrefetch() {
-        guard allowsThumbnailWork, thumbnailZoomPreview == nil,
-              pendingLayoutSnapshot == nil, viewportPrefetch == nil else { return }
+        viewportPrefetch?.cancel()
+        guard allowsThumbnailWork, thumbnailZoomPreview == nil, pendingLayoutSnapshot == nil,
+              !remainingThumbnails.isEmpty, !tab.visible.isEmpty else { return }
         viewportPrefetch = Task(priority: .utility) { [weak self] in
             do { try await Task.sleep(for: .milliseconds(24)) }
             catch { return }
-            guard let self, !Task.isCancelled else { return }
-            viewportPrefetch = nil
-            prefetchViewportNeighbors()
+            await self?.prefetchRemainingThumbnails()
         }
     }
 
-    private func prefetchViewportNeighbors() {
-        guard allowsThumbnailWork, pendingLayoutSnapshot == nil else { return }
+    private func prefetchRemainingThumbnails() async {
         let viewport = scroll.documentVisibleRect
-        guard !viewport.isEmpty, tab.visible.count > 1 else { return }
+        let visible = layout.itemFrames(in: viewport)
+        guard !Task.isCancelled, let first = visible.first?.indexPath.item, let last = visible.last?.indexPath.item else { return }
         let movingUp = lastPrefetchViewport.map { viewport.minY < $0.minY - 1 } == true
         lastPrefetchViewport = viewport
-        let above = viewport.height * (movingUp ? 1.7 : 0.6)
-        let below = viewport.height * (movingUp ? 0.6 : 1.7)
-        let nearby = CGRect(x: viewport.minX, y: viewport.minY - above, width: viewport.width,
-                            height: viewport.height + above + below)
-        let candidates = layout.itemFrames(in: nearby)
-        let retained = Set(candidates.compactMap { data.itemIdentifier(for: $0.indexPath) })
-        for id in prefetch.keys.filter({ !retained.contains($0) }) {
-            prefetch.removeValue(forKey: id)?.cancel()
+
+        // Wait on the actual tile loads, including failures. A new viewport cancels this pass.
+        for case let tile as PhotoTile in sheet.visibleItems() {
+            await tile.waitForThumbnail()
+            guard !Task.isCancelled else { return }
         }
-        let queued = candidates.compactMap { candidate -> (indexPath: IndexPath, distance: CGFloat, x: CGFloat)? in
-            let frame = candidate.frame
-            guard !frame.intersects(viewport) else { return nil }
-            let distance = frame.maxY <= viewport.minY ? (viewport.minY - frame.maxY) * (movingUp ? 1 : 2)
-                : (frame.minY - viewport.maxY) * (movingUp ? 2 : 1)
-            return (candidate.indexPath, distance, frame.minX)
-        }.sorted { ($0.distance, $0.x) < ($1.distance, $1.x) }
-        let pixels = thumbnailRendition().pixels
-        let limit = tab.isRemote ? 2 * ServerPreviewQueue.thumbnailBatchSize
-            : min(120, max(24, 6_000_000 / (pixels * pixels)))
-        prefetchThumbnails(at: queued.map(\.indexPath), limit: limit)
+        remainingThumbnails.remove(integersIn: first..<(last + 1))
+        let limit = MediaPipeline.thumbnailBatchSize
+        while !remainingThumbnails.isEmpty {
+            await workspace.media.waitForMemoryPressureRelief()
+            guard !Task.isCancelled, allowsThumbnailWork, workspace.activeTab === tab,
+                  tab.lease === lease, tab.layoutGeneration == layoutGeneration, !workspace.isQuitting else { return }
+            // Work outward, preferring the direction of travel. Only one batch can be outstanding.
+            var lower = first, upper = last
+            var batch: [Int] = []
+            for _ in 0..<limit {
+                let before = remainingThumbnails.integerLessThan(lower)
+                let after = remainingThumbnails.integerGreaterThan(upper)
+                let above = before.map { (first - $0) * (movingUp ? 1 : 2) } ?? Int.max
+                let below = after.map { ($0 - last) * (movingUp ? 2 : 1) } ?? Int.max
+                if let before, above < below {
+                    lower = before
+                    batch.append(before)
+                } else if let after {
+                    upper = after
+                    batch.append(after)
+                } else { break }
+            }
+            await prefetchThumbnails(at: batch)
+            guard !Task.isCancelled else { return }
+            for index in batch { remainingThumbnails.remove(index) }
+        }
+    }
+
+    func prefetchThumbnails(at indices: [Int]) async {
+        let rendition = thumbnailRendition()
+        let pipeline = workspace.media
+        let lease = self.lease
+        defer { withExtendedLifetime(lease) {} }
+        await withTaskGroup(of: Void.self) { group in
+            for index in indices {
+                guard let capture = tab.byID[gridIDs[index]] else { continue }
+                let request = reviewRequest(
+                    capture, representation: .thumbnail, pixels: rendition.pixels, pairedJPEG: rendition.pairedJPEG
+                )
+                guard pipeline.peekCachedGridThumbnail(for: request) == nil else { continue }
+                #if FRAME_REVIEW_PROFILE_PREVIEW
+                profileThumbnail("prefetch", capture)
+                #endif
+                group.addTask(priority: .utility) {
+                    _ = try? await pipeline.image(for: request, priority: .prefetch)
+                }
+            }
+        }
     }
 
     @objc private func viewportDidChange(_ notification: Notification) {

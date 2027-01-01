@@ -252,15 +252,16 @@ final class PhotoTile: NSCollectionViewItem {
         load = Task(priority: .userInitiated) { [weak self] in
             defer { withExtendedLifetime(lease) {} }
             do {
-                let useLocalGridParallelism = priority == .visible && lease.isOnInternalVolume
-                if useLocalGridParallelism, self?.pixelsView.image == nil,
+                let useLocalGridParallelism = lease.isOnInternalVolume
+                if self?.pixelsView.image == nil,
                    let embedded = await workspace.media.embeddedGridThumbnail(for: request),
-                   !Task.isCancelled, let self, self.request == request {
+                   !Task.isCancelled, let self, self.request == request, imageLease === lease,
+                   captureID == capture.id, pixelsView.image == nil {
                     pixelsView.image = embedded.image
                     updateThumbnailPresentation()
                     imageReady?()
                 }
-                if useLocalGridParallelism, self?.pixelsView.image != nil {
+                if self?.pixelsView.image != nil {
                     // While sweeping, sharpen only tiles that are still visible after the motion slows.
                     while deferThumbnailUpgrade() {
                         try await Task.sleep(for: .milliseconds(60))
@@ -338,6 +339,10 @@ final class PhotoTile: NSCollectionViewItem {
         updateThumbnailPresentation()
         imageReady?()
         return true
+    }
+
+    func waitForThumbnail() async {
+        await load?.value
     }
 
     func cancelVisible() {

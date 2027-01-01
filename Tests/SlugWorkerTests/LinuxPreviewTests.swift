@@ -14,6 +14,45 @@ extension SlugWorkerTests {
         return try CameraHeader.read(MetadataBuffer(bytes: data), suffix: "jpg")
     }
 
+    func testTinyThumbnailsAreOptionalAndRevisionScoped() throws {
+        try fixture { root, _, worker in
+            // Little-endian EXIF with a 90° primary and a JPEG at IFD1 offset 68.
+            var exif = Data([69,120,105,102,0,0, 73,73,42,0,8,0,0,0,
+                1,0, 18,1,3,0,1,0,0,0,6,0,0,0, 26,0,0,0,
+                3,0, 3,1,3,0,1,0,0,0,6,0,0,0, 1,2,4,0,1,0,0,0,68,0,0,0, 2,2,4,0,1,0,0,0])
+            let length = jpeg.count + 2
+            exif.append(contentsOf: [UInt8(length % 256), UInt8(length / 256),0,0, 0,0,0,0])
+            exif.append(jpeg)
+            exif.append(contentsOf: [1, 2])
+            let header = Data([255,216,255,225,UInt8((exif.count + 2) / 256),UInt8((exif.count + 2) % 256)])
+            let frame = try XCTUnwrap(jpeg.range(of: Data([255,192])))
+            let input = header + exif + jpeg[frame.lowerBound...]
+            let file = root.appendingPathComponent("A.JPG")
+            try input.write(to: file)
+            try Data("unreadable".utf8).write(to: root.appendingPathComponent("A.ARW"))
+            try jpeg.write(to: root.appendingPathComponent("B.JPG"))
+            let rows = try listing(worker).photos
+            let pair = try XCTUnwrap(rows.first { $0.files.count == 2 })
+            func load(primary: Bool = false, revision: String? = nil) throws -> [String: CameraThumbnail] {
+                let revisions = Dictionary(uniqueKeysWithValues: rows.map { ($0.id, revision ?? $0.revision) })
+                guard case .thumbnails(let images) = try worker.execute(.previews(
+                    ids: rows.map(\.id), size: 384, preferPrimary: primary, revisions: revisions, allowEmbedded: true
+                )) else { throw RemoteError("Missing thumbnail reply") }
+                return images
+            }
+            let result = try load()
+            XCTAssertEqual(result.count, 1)
+            XCTAssertEqual(result[pair.id]?.jpeg, jpeg)
+            XCTAssertEqual(result[pair.id]?.orientation, 6)
+            XCTAssertTrue(try load(primary: true).isEmpty)
+            XCTAssertTrue(try load(revision: "old").isEmpty)
+            try input.write(to: file, options: .atomic)
+            XCTAssertTrue(try load().isEmpty)
+            XCTAssertThrowsError(try worker.execute(.previews(ids: Array(repeating: pair.id, count: 17),
+                                                               size: 384, allowEmbedded: true)))
+        }
+    }
+
     func testSonyHIFWithOnlyALinkedPreview() throws {
         // A synthetic 10-bit HEVC color field with a Sony-style full-range
         // bitstream, limited-range container, padded thumbnail and 90° rotation.
@@ -46,6 +85,26 @@ extension SlugWorkerTests {
     }
 
     #if os(Linux)
+    func testSonyPrimaryScalesBeforeApplyingEitherPortraitTurn() throws {
+        // Four synthetic 10-bit HEVC tiles, no linked preview and no usable RAW.
+        let url = URL(filePath: #filePath).deletingLastPathComponent().appending(path: "Fixtures/SonyPrimary.HIF")
+        var hif = try Data(contentsOf: url)
+        let turn = try XCTUnwrap(hif.range(of: Data("irot".utf8))).upperBound
+        try fixture { root, _, worker in
+            let source = root.appendingPathComponent("A.HIF")
+            try Data("Unreadable".utf8).write(to: root.appendingPathComponent("A.ARW"))
+            for rotation: UInt8 in [1, 3] {
+                hif[turn] = rotation
+                try hif.write(to: source, options: .atomic)
+                let image = try XCTUnwrap(rendition(worker))
+                XCTAssertEqual(image.width, 1535)
+                XCTAssertEqual(image.height, 2048)
+                XCTAssertEqual(image.orientation ?? 1, 1)
+                XCTAssertEqual(try Data(contentsOf: source), hif)
+            }
+        }
+    }
+
     func testUnrecognizedSonyUsesOnlyABoundedOrientedCameraJPEG() throws {
         guard let source = ProcessInfo.processInfo.environment["FRAME_REVIEW_TEST_SONY_ARW"] else {
             throw XCTSkip("Requires the pinned Sony ARW")
@@ -69,8 +128,14 @@ extension SlugWorkerTests {
         sample.append(original[camera.range])
         try fixture { folder, _, worker in
             let url = folder.appendingPathComponent("Camera.ARW")
-            try sample.write(to: url)
-            XCTAssertEqual(try rendition(worker, size: 384)?.height, 384)
+            // IFD0 tag 274 is the fourth entry. Include reflected versions.
+            for orientation: UInt8 in 1...8 {
+                sample[10 + 3 * 12 + 8] = orientation
+                try sample.write(to: url, options: .atomic)
+                let image = try XCTUnwrap(rendition(worker, size: 384))
+                XCTAssertEqual(image.height, orientation >= 5 ? 384 : 257)
+                XCTAssertEqual(image.orientation ?? 1, 1)
+            }
             XCTAssertEqual(try rendition(worker)?.height, 1616)
             sample.removeLast()
             XCTAssertNil(SonyARWXMPLayout.cameraJPEG(in: sample))

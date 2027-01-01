@@ -32,10 +32,22 @@ public struct CaptureImageFacts: Sendable {
     public let lens: String?
     public let serial: String?
 
+    // Headers describe stored pixels. A decoded ReviewImage is already upright.
+    static func swapsAxes(_ orientation: Int?) -> Bool {
+        (5...8).contains(orientation ?? 1)
+    }
+
+    static func displaySize(in properties: [CFString: Any]) -> CGSize? {
+        guard let width = properties[kCGImagePropertyPixelWidth] as? Int, width > 0,
+              let height = properties[kCGImagePropertyPixelHeight] as? Int, height > 0 else { return nil }
+        return swapsAxes(properties[kCGImagePropertyOrientation] as? Int)
+            ? CGSize(width: height, height: width) : CGSize(width: width, height: height)
+    }
+
     public init(remote: RemoteCameraFacts) {
         width = remote.width.map { Decimal($0) }
         height = remote.height.map { Decimal($0) }
-        swapsDimensions = (5...8).contains(remote.orientation ?? 1)
+        swapsDimensions = Self.swapsAxes(remote.orientation)
         if let w = remote.width, let h = remote.height, w > 0, h > 0 {
             orientedPixelDimensions = swapsDimensions ? (h, w) : (w, h)
         } else {
@@ -62,7 +74,7 @@ public struct CaptureImageFacts: Sendable {
         let pixelHeight = properties[kCGImagePropertyPixelHeight] ?? fallback.flatMap(\.height).map { $0 as Any }
         width = Number(pixelWidth)?.decimal
         height = Number(pixelHeight)?.decimal
-        swapsDimensions = (5...8).contains(properties[kCGImagePropertyOrientation] as? Int ?? fallback?.orientation ?? 1)
+        swapsDimensions = Self.swapsAxes(properties[kCGImagePropertyOrientation] as? Int ?? fallback?.orientation)
         if let width = pixelWidth as? Int, width > 0, let height = pixelHeight as? Int, height > 0 {
             orientedPixelDimensions = swapsDimensions ? (height, width) : (width, height)
         } else {

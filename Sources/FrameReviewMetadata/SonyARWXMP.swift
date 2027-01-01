@@ -70,7 +70,7 @@ package struct SonyARWXMPLayout {
               case .present(_, 2, 5, let make) = TIFFEditorial.field(271, in: root.entries, order: .little),
               read(make, 5) == Data("SONY\0".utf8),
               case .present(_, 3, 1, let orientation) = TIFFEditorial.field(274, in: root.entries, order: .little),
-              [1, 3, 6, 8].contains(orientation) else { return nil }
+              (1...8).contains(orientation) else { return nil }
 
         var directory = root
         var best: Range<Int>?

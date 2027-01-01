@@ -68,6 +68,7 @@ actor InProcessServer: ServerSession {
     private var usePreviewCache = false
     func holdPreviews(_ sizes: Set<Int>) { heldPreviewSizes = sizes }
     var previewGroups = [[String]]()
+    var tinyGroups = [[String]]()
     var preferredPrimary = [Bool]()
     var downloads = [[String]]()
     var downloadedFiles = [[RemoteFile]]()
@@ -234,7 +235,7 @@ actor InProcessServer: ServerSession {
         return image
     }
 
-    func images(_ photos: [RemotePhoto], size: Int, preferPrimary: Bool) async throws -> [String: ReviewImage] {
+    func images(_ photos: [RemotePhoto], size: Int, preferPrimary: Bool, allowEmbedded: Bool = false) async throws -> [String: ReviewImage] {
         var result = [String: ReviewImage]()
         var missing = photos
         if usePreviewCache, let previewMedia {
@@ -243,6 +244,13 @@ actor InProcessServer: ServerSession {
             result = batch.images
             missing = batch.missing
             if missing.isEmpty { return result }
+        }
+        if allowEmbedded {
+            tinyGroups.append(missing.map(\.id))
+            let revisions = Dictionary(uniqueKeysWithValues: missing.map { ($0.id, $0.revision) })
+            guard case .thumbnails(let tiny) = try await command(.previews(ids: missing.map(\.id), size: size,
+                preferPrimary: preferPrimary, revisions: revisions, allowEmbedded: true)) else { throw RemoteError("No thumbnails") }
+            return result.merging(tiny.compactMapValues(CameraPreview.tiny)) { first, _ in first }
         }
         previews.append(size)
         previewGroups.append(missing.map(\.id))

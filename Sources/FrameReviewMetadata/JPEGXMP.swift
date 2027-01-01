@@ -141,7 +141,7 @@ package struct JPEGXMPLayout {
         var width: Int?
         var height: Int?
         fileprivate var mpf: Range<Int>?
-        fileprivate var scanStart = 0
+        var scanStart = 0
     }
 
     /// Only the MP Index and its explicitly identified Full HD thumbnail are
@@ -165,9 +165,10 @@ package struct JPEGXMPLayout {
     }
 
     package static func readHeader(
-        _ file: any RandomAccessByteSource, purpose: HeaderPurpose, version: HeaderVersion
+        _ file: any RandomAccessByteSource, purpose: HeaderPurpose, version: HeaderVersion,
+        maximumBytes: Int = .max
     ) throws -> HeaderPackets? {
-        var reader = HeaderReader(file: file, limit: Int(min(file.length, UInt64(version == .original ? headerLimit : fileLimit))))
+        var reader = HeaderReader(file: file, limit: min(maximumBytes, Int(min(file.length, UInt64(version == .original ? headerLimit : fileLimit)))))
         return try scanHeader(&reader, purpose: purpose, version: version)
     }
 

@@ -279,8 +279,9 @@ public final class SlugWorker {
                     return marks
                 } catch { return RemoteFields(problem: "\(photo.relativeName) — \(error)") }
             })
-        case .previews(let ids, let size, let preferPrimary, let revisions):
-            guard let rendition = ServerPreviewSize(rawValue: size), ids.count <= (rendition.isThumbnail ? 16 : 1) else {
+        case .previews(let ids, let size, let preferPrimary, let revisions, let allowEmbedded):
+            guard let rendition = ServerPreviewSize(rawValue: size),
+                  ids.count <= (rendition.isThumbnail ? SlugWire.thumbnailLimit : 1) else {
                 throw RemoteError("Unsupported preview request.")
             }
             let photos = ids.compactMap { visit.issued[$0] }.filter { row in
@@ -294,11 +295,20 @@ public final class SlugWorker {
                 return original.files.filter(\.kind.isImage) == row.files.filter(\.kind.isImage)
             }
             let heavy = Mutex(())
+            @Sendable func images(_ photo: RemotePhoto) -> [RemoteFile] {
+                var files = photo.files.filter(\.kind.isImage)
+                if preferPrimary != true { files.sort { $0.kind == .raster && $1.kind == .raw } }
+                return files
+            }
+            if allowEmbedded == true, rendition.isThumbnail {
+                return .thumbnails(readBatch(photos, parallelism: 2) { photo, result in
+                    guard !photo.ambiguous, let file = images(photo).first, let reader = try? result.get() else { return nil }
+                    return try? reader.tinyThumbnail(file)
+                })
+            }
             return .previews(readBatch(photos, parallelism: 2) { photo, result in
                 guard let reader = try? result.get() else { return nil }
-                var images = photo.files.filter(\.kind.isImage)
-                if preferPrimary != true { images.sort { $0.kind == .raster && $1.kind == .raw } }
-                return reader.preview(images, size: rendition, heavy: heavy)
+                return reader.preview(images(photo), size: rendition, heavy: heavy)
             })
         case .copyParent(let path, let retaining):
             guard journal.writable else { throw RemoteError("This session is read-only.") }

@@ -22,6 +22,7 @@
 #include <vips/vips.h>
 #include <libraw/libraw.h>
 #include "SonyHIF.h"
+#include "RawOrientation.h"
 #endif
 
 
@@ -220,17 +221,17 @@ int slug_copy_attributes(int fd, int original) {
 int slug_preview(const void *data, size_t length, int raw, int orientation, int size, int quality, void **bytes, size_t *count) {return -1;}
 void slug_free(void *buffer) { free(buffer); }
 #else
-// Keep the camera rendering when it has enough detail. Camera thumbnails
-// often omit the orientation recorded in the RAW container.
-static int save_preview(VipsImage *image, int flip, int quality, void **bytes, size_t *count) {
+// A preview leaves the worker upright. Resolve orientation once on the
+// reduced pixels, including reflections, before stripping JPEG metadata.
+static int save_preview(VipsImage *image, int fallback, int quality, void **bytes, size_t *count) {
+    if (fallback && !vips_image_get_typeof(image, VIPS_META_ORIENTATION))
+        vips_image_set_int(image, VIPS_META_ORIENTATION, fallback);
     VipsImage *rotated = NULL;
-    VipsAngle angle = flip == 6 ? VIPS_ANGLE_D90 : flip == 3 ? VIPS_ANGLE_D180 :
-                      flip == 5 ? VIPS_ANGLE_D270 : VIPS_ANGLE_D0;
-    if (angle != VIPS_ANGLE_D0) {
+    if (vips_image_get_orientation(image) != 1) {
         // A rotated output needs random access to a sequential JPEG decoder.
         VipsImage *ready = vips_image_copy_memory(image);
         if (!ready) return -1;
-        int failed = vips_rot(ready, &rotated, angle, NULL);
+        int failed = vips_autorot(ready, &rotated, NULL);
         g_object_unref(ready);
         if (failed) return -1;
     }
@@ -249,7 +250,7 @@ static int save_preview(VipsImage *image, int flip, int quality, void **bytes, s
 }
 
 // Only decode in-memory raster formats. Never pass an archive filename to a loader.
-static int raster_preview(const void *data, size_t length, int embedded, int flip,
+static int raster_preview(const void *data, size_t length, int embedded, int fallback,
                           int size, int quality, void **bytes, size_t *count) {
     const char *loader = vips_foreign_find_load_buffer(data, length);
     if (!loader) return -1;
@@ -262,12 +263,12 @@ static int raster_preview(const void *data, size_t length, int embedded, int fli
                strcmp(loader, "VipsForeignLoadWebpBuffer")) return -1;
     VipsImage *thumb = NULL;
     if (vips_thumbnail_buffer((void *)data, length, &thumb, size, "height", size,
-        "size", VIPS_SIZE_DOWN, "export-profile", "srgb", "no-rotate", flip > 0,
+        "size", VIPS_SIZE_DOWN, "export-profile", "srgb", "no-rotate", TRUE,
         "fail-on", embedded ? VIPS_FAIL_ON_ERROR : VIPS_FAIL_ON_NONE, NULL)) return -1;
     int minimum = size < 1024 ? size : 1024;
     int result = -1;
     if (!embedded || thumb->Xsize >= minimum || thumb->Ysize >= minimum)
-        result = save_preview(thumb, flip, quality, bytes, count);
+        result = save_preview(thumb, fallback, quality, bytes, count);
     g_object_unref(thumb);
     return result;
 }
@@ -328,10 +329,7 @@ int slug_preview(const void *data, size_t length, int raw, int orientation, int 
     if (pthread_once(&preview_once, initialize_preview) || !preview_ready) return -1;
     int result = -1;
     if (orientation) {
-        // TIFF 8 is LibRaw flip 5. A nonzero flip keeps the embedded
-        // decoder from applying a second rotation based on the JPEG.
-        int flip = orientation == 8 ? 5 : orientation;
-        result = raster_preview(data, length, 1, flip, size, quality, bytes, count);
+        result = raster_preview(data, length, 1, orientation, size, quality, bytes, count);
     } else if (!raw) {
         result = raster_preview(data, length, 0, 0, size, quality, bytes, count);
     } else {
@@ -341,7 +339,7 @@ int slug_preview(const void *data, size_t length, int raw, int orientation, int 
         if (!libraw_open_buffer(camera, (void *)data, length)) {
             if (!libraw_unpack_thumb(camera) && camera->thumbnail.tformat == LIBRAW_THUMBNAIL_JPEG) {
                 result = raster_preview(camera->thumbnail.thumb, camera->thumbnail.tlength, 1,
-                                        camera->sizes.flip, size, quality, bytes, count);
+                                        slug_raw_orientation(camera->sizes.flip), size, quality, bytes, count);
             }
             if (result) {
                 vips_error_clear();

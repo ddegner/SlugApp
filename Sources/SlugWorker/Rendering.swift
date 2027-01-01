@@ -76,6 +76,14 @@ extension DirectoryReading {
         return (packet, legacy, byline)
     }
 
+    func tinyThumbnail(_ item: RemoteFile) throws -> CameraThumbnail? {
+        guard item.kind == .raster, item.bytes > 0, item.bytes <= SlugWire.maximumPreviewSourceBytes else { return nil }
+        let source = HeaderInput(file: try openFile(item), length: UInt64(item.bytes))
+        let tiny = try CameraThumbnail.read(source, suffix: item.suffix)
+        guard try info(item.name)?.revision == item.revision else { return nil }
+        return tiny
+    }
+
     func preview(_ candidates: [RemoteFile], size rendition: ServerPreviewSize, heavy: borrowing Mutex<Void>) -> Data? {
         let size = rendition.rawValue
         let quality = rendition.isThumbnail ? 78 : 88
@@ -115,13 +123,6 @@ extension DirectoryReading {
         func renderFile(_ file: RemoteFile) -> Data? {
             guard let input = try? contents(file, limit: SlugWire.maximumPreviewSourceBytes) else { return nil }
             #if os(macOS)
-            // A Sony HIF thumbnail can be brighter than the primary. Keep
-            // the same ImageIO rendering as local review at every size.
-            let sourceOption = file.kind == .raster && (!rendition.isThumbnail || file.suffix == "hif")
-                ? kCGImageSourceCreateThumbnailFromImageAlways : kCGImageSourceCreateThumbnailFromImageIfAbsent
-            let options = [sourceOption: true,
-                           kCGImageSourceCreateThumbnailWithTransform: true,
-                           kCGImageSourceThumbnailMaxPixelSize: size] as CFDictionary
             // A byte stream loses the extension that ImageIO uses to select
             // its RAW reader. Sony ARW can otherwise appear as a zero-frame TIFF.
             var hint: CFDictionary?
@@ -130,7 +131,9 @@ extension DirectoryReading {
             }
             let output = NSMutableData()
             guard let source = CGImageSourceCreateWithData(input as CFData, hint),
-                  let image = CGImageSourceCreateThumbnailAtIndex(source, CGImageSourceGetPrimaryImageIndex(source), options),
+                  let image = CameraImageIO.render(source, index: CGImageSourceGetPrimaryImageIndex(source),
+                                                  isRAW: file.kind == .raw, maximum: size, developMissingRAW: true),
+                  file.suffix != "hif" || image.dataProvider?.data != nil,
                   let destination = CGImageDestinationCreateWithData(output, UTType.jpeg.identifier as CFString, 1, nil)
             else { return nil }
             CGImageDestinationAddImage(destination, image,

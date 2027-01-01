@@ -24,6 +24,54 @@ struct HEIFCaptureMetadataTests {
         }
     }
 
+    @Test func onlyTheLinkedSonyJPEGInheritsThePrimaryTurn() async throws {
+        let directory = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let linked = URL(filePath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .appending(path: "SlugWorkerTests/Fixtures/LinkedPreview.HIF")
+        let exif = be(0) + (try #require(exifTIFF(in: linked)))
+        let pixels = try #require(CGContext(data: nil, width: 160, height: 120, bitsPerComponent: 8, bytesPerRow: 0,
+            space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+        let jpeg = NSMutableData()
+        let encoder = try #require(CGImageDestinationCreateWithData(jpeg, UTType.jpeg.identifier as CFString, 1, nil))
+        CGImageDestinationAddImage(encoder, try #require(pixels.makeImage()), nil)
+        try #require(CGImageDestinationFinalize(encoder))
+        let payload = exif + (jpeg as Data) + Data([255, 0, 13])
+        let image = directory.appendingPathComponent("A.HIF")
+        let media = MediaPipeline()
+        let brand = box("ftyp", Data("mif1".utf8) + be(0))
+        let handler = box("hdlr", be(0) + be(0) + Data("pict".utf8) + Data(count: 13))
+        let primary = box("pitm", be(0) + be(1, width: 2))
+        let entries = itemInfo(1, type: "grid") + itemInfo(2, type: "jpeg") + itemInfo(3, type: "Exif")
+        let info = box("iinf", be(0x01000000) + be(3) + entries)
+        let locations = box("iloc", be(0x02000000) + be(0x4480, width: 2) + be(2)
+            + location(3, extents: [(0, UInt64(exif.count))])
+            + location(2, extents: [(UInt64(exif.count), UInt64(jpeg.length + 3))]))
+        for (turn, target) in [(1, 1), (3, 1), (3, 3), (4, 1)] {
+            let refs = box("iref", be(0x01000000) + reference(3, to: 1)
+                + box("thmb", be(2) + be(1, width: 2) + be(UInt64(target))))
+            let sizes = box("ispe", be(0) + be(8448) + be(6336)) + box("ispe", be(0) + be(160) + be(120))
+            let props = box("ipco", sizes + box("irot", Data([UInt8(turn)])) + box("pixi", be(0) + Data([3,10,10,10])))
+            let map = box("ipma", be(0) + be(2) + Data([0,1,3,3,4,1, 0,2,1,2]))
+            let tables = be(0) + handler + primary + info + refs + locations
+            let input = brand + box("meta", tables + box("iprp", props + map) + box("idat", payload))
+            try input.write(to: image, options: .atomic)
+            let file = try #require(PhotoFile(url: image, kind: .raster))
+            let request = ReviewImageRequest(url: file.url, revision: file.revision, isRAW: false,
+                                             representation: .thumbnail, maximumPixelSize: 384)
+            let result = await media.embeddedGridThumbnail(for: request)
+            if target == 1 && turn < 4 {
+                let tiny = try #require(try CameraThumbnail.read(MetadataBuffer(bytes: input), suffix: "hif"))
+                #expect(tiny.jpeg == jpeg as Data)
+                #expect(tiny.orientation == (turn == 1 ? 8 : 6))
+                #expect(result?.pixelWidth == 120 && result?.pixelHeight == 160)
+            } else {
+                #expect(result == nil)
+            }
+            #expect(media.peekCachedImage(for: request) == nil)
+        }
+    }
+
     @Test func pairedHIFDoesNotSubstituteALighterThumbnailForAnUnreadablePrimary() async throws {
         let directory = try temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }

@@ -45,11 +45,8 @@ public struct PrintPhoto: Sendable {
         let options = [kCGImageSourceShouldCache: false] as CFDictionary
         guard let source = CGImageSourceCreateWithURL(file.url as CFURL, options), CGImageSourceGetCount(source) > 0,
               let properties = CGImageSourceCopyPropertiesAtIndex(source, CGImageSourceGetPrimaryImageIndex(source), options)
-                as? [CFString: Any],
-              let width = properties[kCGImagePropertyPixelWidth] as? Int, width > 0,
-              let height = properties[kCGImagePropertyPixelHeight] as? Int, height > 0 else { return nil }
-        let orientation = properties[kCGImagePropertyOrientation] as? Int ?? 1
-        return (5...8).contains(orientation) ? CGSize(width: height, height: width) : CGSize(width: width, height: height)
+                as? [CFString: Any] else { return nil }
+        return CaptureImageFacts.displaySize(in: properties)
     }
 
     @concurrent

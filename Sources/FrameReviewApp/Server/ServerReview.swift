@@ -369,6 +369,12 @@ final class ServerReview {
             return cached
         }
         let primary = request.url == capture.primary.url && capture.primary.kind == .raw && capture.raster != nil
+        if priority == .tinyThumbnail {
+            guard request.representation == .thumbnail, !request.isRAW, !capture.hasAmbiguousCompanions,
+                  let tiny = await image(key, size: request.serverPreviewSize, priority: priority)
+            else { throw ReviewMediaError.imageUnavailable }
+            return tiny
+        }
         if request.representation == .browsingFit, priority == .preview, let row = rows[key] {
             let token = generation
             let full = await previews.availableFullFit(row, preferPrimary: primary)
@@ -1159,7 +1165,7 @@ final class ServerReview {
         if priority == .visible || priority == .preview { requestFields([key]) }
         let token = generation
         do {
-            let focused = priority == .visible && workspace?.focusedCapture?.id == key
+            let focused = (priority == .visible || priority == .tinyThumbnail) && workspace?.focusedCapture?.id == key
             let image = try await previews.image(row, size: size, priority: priority,
                                                  preferPrimary: preferPrimary, focused: focused)
             guard acceptsRead(token), rows[key] == row else { return nil }

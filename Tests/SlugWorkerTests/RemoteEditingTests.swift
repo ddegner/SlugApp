@@ -137,7 +137,7 @@ extension SlugWorkerTests {
                     XCTAssertEqual(photos.count, 1)
                     let photo = try XCTUnwrap(photos.first)
                     XCTAssertEqual(photo.files.first?.kind, .raw)
-                    for size in type == "public.heic" ? [384, 512, 1280, 2048] : [2048] {
+                    for size in [384, 512, 1280, 2048] {
                         guard case .previews(let bytes) = try worker.execute(.previews(ids: [photo.id], size: size)),
                               let data = bytes[photo.id] else { return XCTFail("Missing camera rendition") }
                         let source = try XCTUnwrap(CGImageSourceCreateWithData(data as CFData, nil))

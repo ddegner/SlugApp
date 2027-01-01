@@ -2293,6 +2293,111 @@ struct ReviewWindowTests {
         }
     }
 
+    @Test func contactSheetFinishesTheFilteredListAfterVisibleTilesSettle() async throws {
+        try await ServerSessionTests().fixture(count: 96) { _, workspace, session, server in
+            let tab = server.tab
+            tab.mode = .grid
+            tab.selection = Set(tab.visible.prefix(72).map(\.id))
+            tab.scope = .selected
+            workspace.updateVisible(in: tab)
+            let rows = try tab.visible.map { try #require(server.rows[$0.id]?.id) }
+            try #require(rows.count == 72)
+            await session.renderPreviews(using: workspace.media)
+            await session.holdPreviews([384, 512])
+            await session.omitPreview(rows[1])
+            let selection = tab.selection
+            let focus = tab.focus
+            try await withPinchGrid(workspace, tab) { controller, _, grid, _ in
+                grid.layoutSubtreeIfNeeded()
+                let visible = Set(controller.capturesInViewport().compactMap { server.rows[$0.id]?.id })
+                try #require(!visible.isEmpty && visible.count < rows.count / 2)
+                try await Task.sleep(for: .milliseconds(80))
+                let held = await session.previewGroups.flatMap { $0 }
+                let tiny = await session.tinyGroups
+                #expect(!held.isEmpty && Set(held).isSubset(of: visible))
+                #expect(Set(tiny.flatMap { $0 }) == visible)
+                #expect(tiny.allSatisfy { $0.count <= SlugWire.thumbnailLimit })
+                await session.holdPreviews([])
+                let deadline = ContinuousClock.now + .seconds(6)
+                while await session.previewGroups.flatMap({ $0 }).count < rows.count, ContinuousClock.now < deadline {
+                    try await Task.sleep(for: .milliseconds(10))
+                }
+                let groups = await session.previewGroups
+                let requested = groups.flatMap { $0 }
+                #expect(Set(requested.prefix(visible.count)) == visible)
+                #expect(Set(requested) == Set(rows))
+                #expect(requested.count == rows.count)
+                #expect(groups.allSatisfy { $0.count <= MediaPipeline.thumbnailBatchSize })
+                #expect(await session.readerAttempts == 0)
+                #expect(grid.item(at: IndexPath(item: rows.count - 1, section: 0)) == nil)
+                #expect(tab.selection == selection && tab.focus == focus)
+            }
+        }
+    }
+
+    @Test func contactSheetMovesBackgroundWorkToTheNewViewportAndStopsWhenHidden() async throws {
+        try await ServerSessionTests().fixture(count: 144) { _, workspace, session, server in
+            let tab = server.tab
+            tab.mode = .grid
+            await session.renderPreviews(using: workspace.media)
+            try await withPinchGrid(workspace, tab) { controller, scroll, grid, layout in
+                let window = try #require(scroll.window as? UnorderedTestWindow)
+                let target = IndexPath(item: 96, section: 0)
+                let frame = try #require(layout.layoutAttributesForItem(at: target)?.frame)
+                let first = controller.capturesInViewport().count
+                let deadline = ContinuousClock.now + .seconds(5)
+                while await session.previewGroups.flatMap({ $0 }).count <= first, ContinuousClock.now < deadline {
+                    try await Task.sleep(for: .milliseconds(5))
+                }
+                await session.holdPreviews([384, 512])
+                let previous = await session.previewGroups.count
+                scroll.contentView.scroll(to: CGPoint(x: 0, y: frame.minY))
+                scroll.reflectScrolledClipView(scroll.contentView)
+                scroll.layoutSubtreeIfNeeded()
+                grid.layoutSubtreeIfNeeded()
+                let visible = Set(controller.capturesInViewport().compactMap { server.rows[$0.id]?.id })
+                try #require(!visible.isEmpty)
+                await session.holdPreviews([])
+                try await Task.sleep(for: .milliseconds(180))
+                let newGroups = await session.previewGroups.dropFirst(previous)
+                #expect(newGroups.prefix(3).contains { !visible.isDisjoint(with: $0) })
+                window.reportVisible(false)
+                try await Task.sleep(for: .milliseconds(100))
+                let stopped = await session.previewGroups.count
+                try await Task.sleep(for: .milliseconds(140))
+                #expect(await session.previewGroups.count == stopped)
+                #expect(await session.previewGroups.flatMap { $0 }.count < tab.visible.count)
+            }
+        }
+    }
+
+    @Test func localContactSheetPreloadsAfterMemoryPressureClears() async throws {
+        let bitmap = try #require(NSBitmapImageRep(
+            bitmapDataPlanes: nil, pixelsWide: 32, pixelsHigh: 24, bitsPerSample: 8, samplesPerPixel: 3,
+            hasAlpha: false, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0
+        ))
+        let jpeg = try #require(bitmap.representation(using: .jpeg, properties: [:]))
+        let names = (1...80).map { String(format: "Frame %03d.JPG", $0) }
+        try await withReview(photoNames: names, photoData: jpeg) { workspace, tab, photos in
+            tab.mode = .grid
+            let media = workspace.media
+            await media.handleMemoryPressure(.warning)
+            try await withPinchGrid(workspace, tab) { _, _, grid, _ in
+                grid.layoutSubtreeIfNeeded()
+                let sample = try #require((grid.visibleItems().first as? PhotoTile)?.request)
+                let last = reviewRequest(photos[79], representation: .thumbnail,
+                                         pixels: sample.maximumPixelSize, pairedJPEG: true)
+                try await ServerSessionTests().eventually {
+                    grid.visibleItems().allSatisfy { ($0 as? PhotoTile)?.imageState == .displayed }
+                }
+                #expect(media.peekCachedGridThumbnail(for: last) == nil)
+                await media.handleMemoryPressure(.normal)
+                try await ServerSessionTests().eventually { media.peekCachedGridThumbnail(for: last) != nil }
+                #expect(grid.item(at: IndexPath(item: 79, section: 0)) == nil)
+            }
+        }
+    }
+
     @Test func knownPhotosCanBeScrolledAndSelectedBeforeTheirThumbnailsLoad() async throws {
         let names = (1...96).map { String(format: "Frame %03d.JPG", $0) }
         try await withReview(photoNames: names) { workspace, tab, captures in
@@ -2432,7 +2537,7 @@ struct ReviewWindowTests {
                 let first = IndexPath(item: 0, section: 0)
                 let deep = IndexPath(item: 7_500, section: 0)
                 try checkViewport(at: first, withOffscreen: deep)
-                controller.prefetchThumbnails(at: [deep], limit: 20)
+                await controller.prefetchThumbnails(at: [deep.item])
                 try checkViewport(at: deep, withOffscreen: first)
                 #expect(tab.selection.isEmpty)
             }

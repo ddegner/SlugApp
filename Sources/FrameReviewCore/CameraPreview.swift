@@ -10,6 +10,40 @@ enum CameraPreview {
     static let maximumBytes = 4 * 1024 * 1024
     private static let context = CIContext(options: [.cacheIntermediates: false])
 
+    /// One decoder for both file and server thumbnails. They are disposable,
+    /// but a change of framing or rotation as the tile sharpens is distracting.
+    static func tiny(_ thumbnail: CameraThumbnail) -> ReviewImage? {
+        let turn = thumbnail.orientation
+        guard (1...8).contains(turn), thumbnail.jpeg.count <= 64 << 10,
+              thumbnail.width > 0, thumbnail.height > 0,
+              let (source, properties) = RawPreviewService.jpegSource(thumbnail.jpeg),
+              let width = properties[kCGImagePropertyPixelWidth] as? Int,
+              let height = properties[kCGImagePropertyPixelHeight] as? Int, max(width, height) <= 192,
+              (properties[kCGImagePropertyOrientation] as? Int ?? turn) == turn,
+              let image = RawPreviewService.decodeJPEG(source, properties: properties, fallbackOrientation: turn,
+                                                       maximumPixelSize: nil, context: context) else { return nil }
+        let pictureHeight = Double(width) * Double(thumbnail.height) / Double(thumbnail.width)
+        if abs(Double(height) - pictureHeight) <= 1 { return ReviewImage(image: image, source: .raster) }
+
+        // Sony puts 3:2 JPEGs in a 160 x 120 frame. Trim only verified black
+        // padding on both sides. Skip other shapes rather than guessing a crop.
+        guard width == 160, height == 120, abs(pictureHeight - 106.67) < 1 else { return nil }
+        let rotated = CaptureImageFacts.swapsAxes(turn)
+        let bounds = CGRect(x: 0, y: 0, width: image.width, height: image.height)
+        let strip = rotated ? CGRect(x: 0, y: 0, width: 4, height: 160) : CGRect(x: 0, y: 0, width: 160, height: 4)
+        func black(_ rect: CGRect) -> Bool {
+            guard let edge = image.cropping(to: rect),
+                  let gray = CGContext(data: nil, width: edge.width, height: edge.height, bitsPerComponent: 8,
+                                       bytesPerRow: edge.width, space: CGColorSpaceCreateDeviceGray(), bitmapInfo: 0),
+                  let pixels = gray.data else { return false }
+            gray.draw(edge, in: CGRect(origin: .zero, size: rect.size))
+            return UnsafeRawBufferPointer(start: pixels, count: edge.width * edge.height).allSatisfy { $0 < 32 }
+        }
+        guard black(strip), black(strip.offsetBy(dx: bounds.width - strip.width, dy: bounds.height - strip.height)),
+              let crop = image.cropping(to: bounds.insetBy(dx: rotated ? 7 : 0, dy: rotated ? 0 : 7)) else { return nil }
+        return ReviewImage(image: crop, source: .raster)
+    }
+
     static func image(for request: ReviewImageRequest, interested: () -> Bool) -> CGImage? {
         guard request.representation == .browsingFit || request.representation == .thumbnail,
               request.isRAW || JPEGXMPLayout.hasJPEGExtension(request.url), interested(),
@@ -83,7 +117,7 @@ enum CameraPreview {
     /// The camera records top-left coordinates before the EXIF transform.
     /// Apply them only to an uncropped preview. Never infer a center crop.
     static func cropRect(in size: CGSize, sensor: CGRect, crop: CGRect, orientation: Int) -> CGRect? {
-        let rotated = orientation >= 5
+        let rotated = CaptureImageFacts.swapsAxes(orientation)
         let width = rotated ? size.height : size.width
         let height = rotated ? size.width : size.height
         guard sensor.contains(crop), !crop.isEmpty, !sensor.isEmpty,

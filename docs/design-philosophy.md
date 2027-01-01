@@ -233,7 +233,7 @@ The activity queue shows what is pending, running, done, stopped and failed. The
 
 **Generate previews beside the photographs. Remember them on the Mac.**
 
-The photographer can start with an unfamiliar folder. Work begins when they open it. Serve the photographs they can see first, then the few they are likely to inspect next. Leave the rest of the archive alone. End the worker when the session and its accepted work are settled.
+The photographer can start with an unfamiliar folder. Work begins when they open it. Serve the photographs they can see first, then the few they are likely to inspect next. Use idle time to finish the open Contact Sheet. Leave the rest of the archive alone. End the worker when the session and its accepted work are settled.
 
 **Losing a cache should cost only time.** The photographs and their sidecars hold the photographer’s decisions. Each Mac can forget every thumbnail without losing a single rating.
 
