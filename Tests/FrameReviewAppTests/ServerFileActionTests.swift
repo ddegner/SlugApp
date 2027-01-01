@@ -93,7 +93,7 @@ extension ServerSessionTests {
             #expect(updated.duplicateAction(in: .grid).isEnabled)
             #expect(updated.canShowTrash)
             #expect(updated.trashAction(updated.tab.visible).isEnabled)
-            #expect(updated.copyAction(in: .grid).isEnabled && updated.downloadAction.isEnabled)
+            #expect(updated.copyAction(in: .grid).isEnabled && updated.downloadAction(in: .grid).isEnabled)
         }
     }
 

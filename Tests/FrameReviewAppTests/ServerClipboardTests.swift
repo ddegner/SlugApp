@@ -66,7 +66,7 @@ extension ServerSessionTests {
             #expect(!workspace.selectionMetadataScopeChanges(in: tab, filenameQuery: second.filename))
             #expect(workspace.deferSelectionMetadataDeparture(in: tab.id) {})
             let departure = try #require(workspace.selectionMetadataState.departure)
-            #expect(!departure.isSaving && !server.busy)
+            #expect(!server.busy)
             workspace.resolveSelectionMetadataDeparture(departure, decision: .cancel)
             await session.holdSaves(true)
             let mark = workspace.registerReviewMark(.rating(3), for: [second], in: tab, mode: .grid)

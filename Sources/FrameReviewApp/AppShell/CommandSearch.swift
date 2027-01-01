@@ -114,7 +114,7 @@ enum CommandSearch {
     fileprivate static let catalog = Dictionary(uniqueKeysWithValues: ShortcutCommand.allCases.map { ($0, Entry($0)) })
     private static let remoteEntries = Dictionary(uniqueKeysWithValues: ShortcutCommand.allCases.compactMap { command -> (ShortcutCommand, Entry)? in
         guard let title = command.remoteTitle else { return nil }
-        let terms = command == .copyPhotos ? ["download selected photos", "download originals", "download from server"] : []
+        let terms = command == .copyPhotos ? ["download photo", "download selected photos", "download originals", "download from server"] : []
         return (command, Entry(command, title: title, phrases: terms))
     })
 
@@ -360,16 +360,20 @@ enum CommandSearch {
 extension ShortcutCommand {
     var remoteTitle: String? {
         switch self {
-        case .copyPhotos: Self.downloadTitle
+        case .copyPhotos: Self.downloadTitle(inspecting: false)
         case .moveToTrash: RemoteFileJobKind.trash.title
         case .trashFolder: RemoteFileJobKind.folderTrash.title
         default: nil
         }
     }
 
-    static let downloadTitle = "Download Selected…"
+    static func downloadTitle(inspecting: Bool) -> String {
+        inspecting ? "Download Photo…" : "Download Selected…"
+    }
     static let downloadSymbol = "arrow.down.circle"
-    static let downloadHelp = "Download photos selected on the Contact Sheet to this Mac"
+    static func downloadHelp(inspecting: Bool) -> String {
+        inspecting ? "Download the displayed photo to this Mac" : "Download the selected photos in this view to this Mac"
+    }
 
     var searchVocabulary: CommandSearch.Vocabulary {
         // The index is constructed from allCases, including unassigned commands.

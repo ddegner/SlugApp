@@ -101,6 +101,7 @@ final class ReviewHistoryAction {
     var targets: Set<String>
     @ObservationIgnored let recorder: MetadataChangeRecorder
     var effect: ReviewHistoryEffect?
+    var serverOrigin: ServerHistoryOrigin?
     private(set) var settled = false
     @ObservationIgnored private var waiters: [CheckedContinuation<Bool, Never>] = []
     @ObservationIgnored var publishedIDs: [PhotoFile: String] = [:]
@@ -201,6 +202,9 @@ final class ReviewUndoHistory {
         let issuedThrough: UInt64
     }
 
+    // A server visit may end between submission and verification.
+    @ObservationIgnored var serverSteps = [UUID: ServerReview.SubmittedStep]()
+    @ObservationIgnored var restorationJobs = [String: [UUID]]()
     private var applied: [ReviewHistoryAction] = []
     private var reversed: [Reversal] = []
     var replaying: ReviewHistoryAction?

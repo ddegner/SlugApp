@@ -184,13 +184,8 @@ extension Workspace {
         guard let previous, previous.origin != origin || previous.editing.hasChanges
                 || previous.editing.differs(from: batchEditor.editing.draft) else { return }
         let change = BatchTemplateLoad(before: previous, after: .init(batchEditor))
-        if let history = serverReview?.historyStore {
-            let action = history.begin("Load Template", leases: [], targets: [], id: UUID())
-            history.finish(action, with: .templateLoad(change))
-        } else {
-            let action = beginReviewAction("Load Template", leases: [], targets: [])
-            reviewUndoHistory.finish(action, with: .templateLoad(change))
-        }
+        let action = beginReviewAction("Load Template", leases: [], targets: [])
+        reviewUndoHistory.finish(action, with: .templateLoad(change))
     }
 
     func showBatchTemplate(in window: ReviewWindow, loading: (@MainActor @Sendable () -> Void)? = nil) {

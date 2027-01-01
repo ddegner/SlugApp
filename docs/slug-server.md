@@ -29,7 +29,7 @@ Start in a test folder with copies of a few photographs, including a RAW and JPE
 
 Click a thumbnail or use the arrows to browse. Use Space or ⌘-click to select and Return to inspect. In Details, type a caption, headline, credit, keywords or another editorial field. Slug saves a single photograph after a short pause or when you leave the editor. For a selection, check the fields you want to change and use **Apply** or **Discard**. The selection stays on the Contact Sheet while you edit the photograph in Preview.
 
-**Do I need to wait for a save?** Keep browsing, type the next caption or give another command. For example, caption a photo, rename it and export it. Slug uses the new name and saved caption for that export. You can open another folder while this work finishes. If a batch edit or paste is still open, choose **Apply** or **Discard** first. Activity shows each queued command. Leave the connection open until the work finishes.
+**Do I need to wait for a save?** Keep browsing, type the next caption or give another command. For example, caption a photo, rename it and export it. Slug uses the new name and saved caption for that export. You can open another folder while this work finishes. If you leave a batch edit or paste before applying it, choose **Apply** or **Discard**. After **Apply** or **⌘S**, you can keep working immediately. Activity shows each queued command. Leave the connection open until the work finishes.
 
 **Can I stop a long save?** Open Activity and choose **Stop** beside **Saving metadata**. Slug keeps the photographs already saved and reports how far it got. **Undo** reverses the verified changes together. If the connection drops, reconnect to check the result before applying any edits again.
 
@@ -47,13 +47,13 @@ Keep the server folder connected until printing finishes. JPEG layouts usually n
 
 **To check focus**, choose **100%** in Preview or Compare. Slug keeps the preview visible while the Mac retrieves the primary image, the RAW in a pair. A linked comparison can retrieve both originals. Each file may be up to 512 MiB. Stepping to another photo at 100% requests that photo’s original. Use **Fit** to browse with smaller previews again.
 
-Wait for **Loading original from server…** to clear before judging sharpness. **Preview pixels only** means Slug could not show the original at full resolution. The Mac removes its temporary copy after decoding. Use **Download Selected…** if you want to keep the files.
+Wait for **Loading original from server…** to clear before judging sharpness. **Preview pixels only** means Slug could not show the original at full resolution. The Mac removes its temporary copy after decoding. Use **⌘Y** if you want to keep the files.
 
 **To browse subfolders**, pull down at the top of the Contact Sheet. Click a folder to enter it or **Up One Folder** to return to its parent. The drawer updates as subfolders appear or disappear. Press Escape to close it and keep your selection. At the shortcut’s root there’s no Up button.
 
 Back and Forward revisit folders inside the current shortcut. **Open Parent Folder** goes up one level. Switching shortcuts or disconnecting clears Back and Forward. On this Mac, Slug remembers the sort, filters and position of up to 48 remote folders. When you return, Show Selected, focus and the pinned reference use photos that still match the saved review. Two shortcuts to the same folder share these settings.
 
-Choose **Make Arrangement** to save your own order on this Mac, even with read-only access. Drag photos on the Contact Sheet or arrange tagged photos on the Light Table. Photos outside the Light Table keep their places. **Reset Light Table Rows** or **Reset Light Table Columns** clears grouping. Undo and Redo follow the order of your edits and layout changes in this folder. Switching folders clears this history.
+Choose **Make Arrangement** to save your own order on this Mac, even with read-only access. Drag photos on the Contact Sheet or arrange tagged photos on the Light Table. Photos outside the Light Table keep their places. **Reset Light Table Rows** or **Reset Light Table Columns** clears grouping. Undo and Redo follow the order of your edits and layout changes across local and server folders. Switching folders and disconnecting preserve this history until you quit. To reverse a server file change after disconnecting, reconnect to the same archive with the original account and write access. Then choose Undo or Redo again.
 
 **Untag Entire Folder** checks hidden photos too. It stops before changing anything if a tag cannot be read or more than 2,000 photos are tagged.
 
@@ -140,7 +140,7 @@ On a writable connection, Control-click a folder in **Remote** or a component in
 - **Move Folder…** opens the destination picker. Select a different parent inside this shortcut and check the resulting path. Slug keeps the folder name. It prevents moving a folder inside itself and leaves other folders with the same name intact.
 - **Move Folder to Server Trash** keeps the folder and its contents in private storage beside the original location. If you were inside the folder, Slug opens its parent. The folder continues to use space on the server. Shortcuts into that folder stay unavailable until the original batch is restored.
 
-Use **Edit → Undo** or **Redo** before leaving the sheet. To recover a trashed folder later, open its parent, choose **File → Server Trash…** and select **Restore** for the folder. A read-only session can inspect the list. If someone has put a new folder at the old path, Slug leaves it intact. Undo also refuses to hide a duplicate whose contents have changed.
+Use **Edit → Undo** or **Redo** from any folder in this session. To recover a trashed folder later, open its parent, choose **File → Server Trash…** and select **Restore** for the folder. A read-only session can inspect the list. If someone has put a new folder at the old path, Slug leaves it intact. Undo also refuses to hide a duplicate whose contents have changed.
 
 Folder changes require write access. Check Activity for an explanation if Slug finds an unfamiliar link, a mounted volume, a special file, Capture One settings or a catalog. Work stays on the server. Changing a folder does not download the photographs.
 
@@ -152,7 +152,7 @@ Use a writable connection. In the Contact Sheet, select the photos to change. In
 - **Duplicate Photos** puts the copy beside the original. For example, if `Lake copy.xmp` already exists, Slug can choose `Lake copy 2` for the whole photo. Use [Copy on Server](#copy-on-server) to choose a different folder or specific files.
 - **Move to Server Trash** removes the selected photos from view immediately. Keep reviewing while the worker finishes. Use **Stop** in Activity to leave the rest in place. If a photo cannot move, check Activity and the refreshed folder.
 
-Use **Edit → Undo** for the last change. **Redo** applies the change again. After leaving the folder or reconnecting, reopen the folder where you ran the command and choose **File → Server Trash…**. Check the time, count and example filenames, then choose **Restore** for the batch. A move made with Include Subfolders keeps the original subfolder for each photo. If you stop a restore, reopen Server Trash to restore the remaining photos. A read-only connection can view the list.
+Use **Edit → Undo** for the last change. **Redo** applies the change again. To restore an older batch, open the folder where you ran the command and choose **File → Server Trash…**. Check the time, count and example filenames, then choose **Restore** for the batch. A move made with Include Subfolders keeps the original subfolder for each photo. If you stop a restore, reopen Server Trash to restore the remaining photos. A read-only connection can view the list.
 
 **Where are the files?** Each source folder gets a private hidden directory named `.slug-trash-<job ID>` for that batch. Files keep their names and take up space on the server. Finder’s Trash on your Mac stays empty of these files. Slug has no automatic purge. Keep the worker’s receipts with the archive to preserve the Restore list. Empty directories can remain after a restore.
 
@@ -160,7 +160,7 @@ The worker checks the whole selection before making changes. It refuses ambiguou
 
 ## Copy on Server
 
-Choose **File → Copy on Server…** to copy up to 2,000 photos within the connected shortcut. In the Contact Sheet, select the thumbnails to copy. In Preview or Compare, the command copies the photo you’re inspecting. **Download Selected…** still copies the selected thumbnails to your Mac.
+Choose **File → Copy on Server…** to copy up to 2,000 photos within the connected shortcut. Select thumbnails on the Contact Sheet or Light Table, or inspect one photo to copy just that photo. Press **⌘Y** to download the same photos to your Mac.
 
 1. Choose the parent folder. Click a subfolder to enter it, or use the arrow to go up. Slug starts in the folder you’re reviewing.
 2. Keep **Edit**, enter a folder name, or use **Templates** to reuse a Copy Photos pattern such as **{date}_{slug}**. Clear the name to copy directly into another folder. Check the destination shown above the buttons.
@@ -171,13 +171,13 @@ Check **Save as server template** to remember this parent, folder pattern, file 
 
 **Stop** in Activity takes effect between photos. The files already copied stay in place. A conflict stops the job without overwriting the existing file. Slug may leave empty destination folders. If the connection drops, reconnect to check the receipt before starting another copy.
 
-Stay in the source folder to use **Undo** and **Redo**. Undo hides the verified copies in their destination folders so Redo can restore them. They still occupy disk space. Slug refuses to undo a copy someone has changed. Choosing **Open destination in Contact Sheet** leaves the source folder and clears its Undo history. The destination opens only after a successful copy.
+Use **Undo** and **Redo** from the source, the destination or another folder. Undo hides the verified copies in their destination folders so Redo can restore them. They still occupy disk space. Slug refuses to undo a copy someone has changed. **Open destination in Contact Sheet** opens the destination after a successful copy. Undo and Redo leave that folder open.
 
-This command requires write access. You can still use **Download Selected…** with a read-only connection. The default **⌘Y** shortcut stays with Download Selected. You can assign a separate shortcut to Copy on Server in Settings.
+This command requires write access. You can still download photos with a read-only connection. You can assign a separate shortcut to Copy on Server in Settings.
 
 ## Download selected photos
 
-Choose **File → Download Selected…** to copy the Contact Sheet selection to your Mac, even while inspecting another photo or working read-only. Choose a destination and check **Files to download**. The number beside each option counts matching photographs. Choices with no matches are disabled.
+Press **⌘Y** to copy photos to your Mac, even with read-only access. Among thumbnails, **File → Download Selected…** uses the selection in the current view. In Preview, Compare or Light Table inspection, **File → Download Photo…** downloads only the displayed photo. Your selection stays put. Choose a destination and check **Files to download**. The number beside each option counts matching photographs. Choices with no matches are disabled.
 
 Leave **Subfolder** blank to save directly in the folder you select. For a named folder, enter a name or use the braces button to insert **Date** or **Slug**. For example, **{date}_{slug}_Picks** gives **20261228_Tour_Picks** on 28 December 2026 when the server folder is **20261103_Tour**. Slug shows the result as you type. You can change the slug before downloading.
 

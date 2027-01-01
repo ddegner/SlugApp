@@ -39,35 +39,46 @@ extension Workspace {
         return direction != .redo || nativeMetadataRedo[identity.window] != identity || editor.undoManager?.canRedo != true
     }
 
-    /// A selected Undo result keeps the approved step across Command Bar dismissal.
-    func workspaceHistoryAction(_ direction: ReviewHistoryDirection) -> ReviewCommandAction {
-        guard let tab = activeTab else { return historyAction(direction) }
-        return photoSource(for: tab)?.historyAction(direction) ?? .unavailable
+    // Resolve the next step first. A closed tab or disconnected server cannot
+    // expose an older Undo just because another folder is in front.
+    private func historyServer(for step: ReviewHistoryAction) -> ServerReview? {
+        guard let origin = step.serverOrigin else { return nil }
+        if let serverReview, serverReview.historyArchive == origin.archive { return serverReview }
+        return idleServers.values.first { $0.historyArchive == origin.archive }
     }
 
-    func historyAction(_ direction: ReviewHistoryDirection) -> ReviewCommandAction {
+    private func historyProblem(_ step: ReviewHistoryAction) -> String? {
+        if reviewUndoHistory.replaying != nil || serverVisits.contains(where: { $0.commands.contains { $0.action != .edit } }) {
+            return "Wait for the current Undo or Redo to finish."
+        }
+        guard step.serverOrigin != nil else { return nil }
+        guard let server = historyServer(for: step) else {
+            return "Reconnect to the original server account and archive to continue."
+        }
+        return server.replayProblem(step)
+    }
+
+    /// A selected Undo result keeps the approved step across Command Bar dismissal.
+    func workspaceHistoryAction(_ direction: ReviewHistoryDirection) -> ReviewCommandAction {
         let step = reviewUndoHistory.next(direction)
-        var action = ReviewCommandAction(isEnabled: step != nil && reviewUndoTask == nil && !reviewInteractionBlocked) {
-            guard self.reviewUndoHistory.next(direction) === step else { return }
+        let receipt = step?.effect?.serverReceipt
+        let problem = step.flatMap(historyProblem)
+        var action = ReviewCommandAction(isEnabled: step != nil && problem == nil && !reviewInteractionBlocked, reason: problem) {
+            guard self.reviewUndoHistory.next(direction) === step, step?.effect?.serverReceipt == receipt else { return }
             self.runReviewHistory(direction)
         }
         action.title = step.map { "\(direction.name) \($0.name)" } ?? direction.name
+        if let problem { action.onDisabledKey = { [weak self] in self?.postReviewStatus(problem) } }
         return action
     }
 
     /// Unsubmitted text changes belong to AppKit. A published save uses its verified file receipt.
     func handleReviewHistoryShortcut(_ direction: ReviewHistoryDirection, in window: NSWindow) -> Bool {
-        if serverReview != nil {
-            guard usesWorkspaceHistory(direction, in: window) else { return false }
-            let action = workspaceHistoryAction(direction)
-            if action.isEnabled { action.perform() }
-            return true
-        }
         if usesWorkspaceHistory(direction, in: window) {
             runReviewHistory(direction)
             return true
         }
-        guard let (identity, editor) = metadataHistoryEditor(in: window), !editor.hasMarkedText(),
+        guard serverReview == nil, let (identity, editor) = metadataHistoryEditor(in: window), !editor.hasMarkedText(),
               let native = editor.undoManager else { return false }
         if direction == .undo, native.canUndo {
             native.undo()
@@ -178,6 +189,14 @@ extension Workspace {
         guard let action = reviewUndoHistory.next(direction) else {
             reviewStatusMessage.dismiss(reviewHistoryStatusID)
             NSSound.beep()
+            return
+        }
+        if let problem = historyProblem(action) {
+            reviewHistoryStatusID = postReviewStatus(problem)
+            return
+        }
+        if let server = historyServer(for: action) {
+            server.enqueue(.history(direction), keys: [])
             return
         }
         if !action.targets.isDisjoint(with: pendingTrashCaptureIDs) {

@@ -127,13 +127,13 @@ extension ServerSessionTests {
             #expect(server.pending == nil && server.undo.isEmpty && server.message != nil)
             #expect(await session.copyPublications == 0)
             server.writable = false
-            #expect(!server.copyAction(in: .grid).isEnabled && server.downloadAction.isEnabled)
+            #expect(!server.copyAction(in: .grid).isEnabled && server.downloadAction(in: .grid).isEnabled)
             server.stop()
             await session.changeAppPatch()
             let updated = try await attach(workspace, session)
             updated.tab.selection = Set(updated.tab.visible.map(\.id))
             #expect(updated.copyAction(in: .grid).isEnabled)
-            #expect(updated.downloadAction.isEnabled)
+            #expect(updated.downloadAction(in: .grid).isEnabled)
         }
     }
 
@@ -161,6 +161,15 @@ extension ServerSessionTests {
             await work.value
             try await eventually { !server.loading && server.path == ["Delivery", "Desk"] }
             #expect(server.tab.includesSubfolders && server.tab.visible.count == 2)
+            let destination = server.tab
+            workspace.workspaceHistoryAction(.undo).perform()
+            try await eventually { !server.busy }
+            #expect(server.tab === destination && server.path == ["Delivery", "Desk"])
+            #expect(server.tab.visible.isEmpty && server.redo.count == 1)
+            #expect(!fm.fileExists(atPath: target.appendingPathComponent("Desk/Day 1/A0.jpg").path))
+            workspace.workspaceHistoryAction(.redo).perform()
+            try await eventually { !server.busy }
+            #expect(server.tab === destination && server.tab.visible.count == 2)
             #expect(try Data(contentsOf: target.appendingPathComponent("Desk/Day 1/A0.jpg")) ==
                     Data(contentsOf: parent.appendingPathComponent("A0.jpg")))
             #expect(await session.downloads.isEmpty)

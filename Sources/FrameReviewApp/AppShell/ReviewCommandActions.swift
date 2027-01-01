@@ -417,7 +417,7 @@ extension Workspace {
             case .importPairedJPEG:
                 return pairedJPEGImportAction(in: surfaceMode)
             case .copyPhotos:
-                return server.downloadAction
+                return server.downloadAction(in: surfaceMode)
             case .renameFolder, .duplicateFolder, .moveServerFolder, .trashFolder:
                 return server.folderEdit(command, at: server.path, in: window)
             case .copyOnServer:
@@ -452,12 +452,11 @@ extension Workspace {
                 guard server.hasSession else {
                     return .init(isEnabled: false, reason: "Connect to Slug Server to sort by capture time.") {}
                 }
-            case .closeFolder: return action { self.disconnectServer() }
             case .reconnectFolder, .recheckFolder:
                 return action(!server.loading && !server.busy) { server.open(server.path) }
             case .openParentFolder, .folderBack, .folderForward:
                 return server.folderAction(command)
-            case .openSlugServer, .addServerFolder, .openFolder, .printPhotos, .systemPreview, .showPreview, .showContactSheet, .findByFilename, .jumpToNewest,
+            case .openSlugServer, .addServerFolder, .openFolder, .closeFolder, .printPhotos, .systemPreview, .showPreview, .showContactSheet, .findByFilename, .jumpToNewest,
                  .revealInFinder, .copyToClipboard,
                  .settings, .reviewSettings, .metadataSettings, .locationSettings, .shortcutSettings, .editFieldLayout, .setCreatorDetails,
                  .saveAndNext, .saveAndPrevious, .copyMetadata, .pasteMetadata,

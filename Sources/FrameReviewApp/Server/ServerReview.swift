@@ -99,8 +99,17 @@ extension Workspace {
         guard let review = connection ?? serverReview else { return }
         if review === serverReview {
             if deferSelectionMetadataDeparture(resume: { [weak self] in self?.disconnectServer(review) }) { return }
-            leaveSlugServer()
-        } else if !review.busy, idleServers[review.location?.profileID] === review {
+            // Apply can have just submitted a save. Leave the folder now, then
+            // release this connection only if the photographer hasn't returned.
+            guard let work = review.tail, review.connected else { leaveSlugServer(); return }
+            guard leaveSlugServer(keepingConnection: true) else { return }
+            let visit = review.generation
+            Task { [weak self] in
+                await work.value
+                guard review.generation == visit, self?.serverReview !== review else { return }
+                self?.disconnectServer(review)
+            }
+        } else if !review.busy, review.unfinishedEdits.isEmpty, idleServers[review.location?.profileID] === review {
             idleServers[review.location?.profileID] = nil
             review.stop()
         }
@@ -109,7 +118,7 @@ extension Workspace {
     @discardableResult
     func leaveSlugServer(keepingConnection: Bool = false) -> Bool {
         guard let review = serverReview else { return true }
-        guard review.canLeave, keepingConnection || !review.busy else { return false }
+        guard review.canLeave, keepingConnection && review.connected || (!review.busy && review.unfinishedEdits.isEmpty) else { return false }
         if case .server = browser.request?.destination { browser.cancelRequest() }
         if keepingConnection, review.connected {
             review.suspend()
@@ -145,7 +154,7 @@ final class ServerReview {
     }
 
     private var mayDepart: Bool {
-        guard unfinishedEdits.isEmpty, !renderingPrint, historyStore.replaying == nil else { return false }
+        guard !renderingPrint, historyStore.replaying == nil else { return false }
         if !connected, let pending { return recorded?.job == pending && !dirty }
         return !dirty
     }
@@ -204,13 +213,11 @@ final class ServerReview {
     }
     var includeCompanions = true
     var pending: UUID?
-    var historyStore = ReviewUndoHistory() {
-        didSet { restorationJobs.removeAll() }
+    let historyStore: ReviewUndoHistory
+    var historyArchive: String? { scopeKey([]) }
+    var historyOrigin: ServerHistoryOrigin? {
+        historyArchive.map { ServerHistoryOrigin(archive: $0, path: path, base: basePath) }
     }
-    // The worker verifies these receipt IDs. They live only as long as this sheet.
-    @ObservationIgnored var restorationJobs: [UUID] = []
-    @ObservationIgnored var submittedSteps = [UUID: SubmittedStep]()
-    @ObservationIgnored var layoutReplay: Task<Void, Never>?
     var undo: [UUID] { historyStore.receiptIDs(.undo) }
     var redo: [UUID] { historyStore.receiptIDs(.redo) }
     private(set) var draft = EditorialMetadataDraft()
@@ -221,6 +228,9 @@ final class ServerReview {
         let name: String
         let values: InspectorEdits
         let clipboard: EditorialClipboard?
+        // View keys are temporary. Keep the worker's checked identities for
+        // a failed edit so returning to this folder cannot adopt a replacement.
+        var originals: [String: String] = [:]
 
         var text: String { ServerReview.text(for: values) }
         var pastedCreators: [String]? { clipboard?.snapshot.pasteCreators(for: values.patch) }
@@ -289,7 +299,7 @@ final class ServerReview {
     var canEdit: Bool { canAcceptInput && writable && unresolved == nil }
     var canNavigate: Bool {
         canAcceptInput && historyStore.replaying == nil && !renderingPrint &&
-        canSubmitTyping && !draftBlocked && unfinishedEdits.isEmpty
+        canSubmitTyping && !draftBlocked
     }
     var canStartCommand: Bool { canNavigate && !draft.isPaste && unresolved == nil }
 
@@ -328,6 +338,7 @@ final class ServerReview {
 
     init(workspace: Workspace, session: (any ServerSession)? = nil, location: ServerFolder? = nil) {
         self.workspace = workspace
+        historyStore = workspace.reviewUndoHistory
         self.location = location
         let client = session ?? SlugClient(media: workspace.media, profileID: location?.profileID)
         self.client = client
@@ -414,10 +425,6 @@ final class ServerReview {
 
     func suspend() {
         detach()
-        if !busy {
-            historyStore = ReviewUndoHistory()
-            submittedSteps.removeAll()
-        }
         startHeartbeat()
     }
 
@@ -434,10 +441,10 @@ final class ServerReview {
     }
 
     func readyToQuit() async -> Bool {
-        await layoutReplay?.value
+        await workspace?.reviewUndoTask?.value
         await tab.arrangementTask?.value
         while let work = tail { await work.value; if tail == work { tail = nil } }
-        if !mayDepart || busy {
+        if !mayDepart || busy || !unfinishedEdits.isEmpty {
             message = "Finish or discard the pending work before quitting."
             workspace?.showGrid()
             return false
@@ -713,8 +720,6 @@ final class ServerReview {
         workspace?.reviewSessions.saveBeforeClosing(tab)
         clearMarks()
         rows.removeAll()
-        historyStore = ReviewUndoHistory()
-        submittedSteps.removeAll()
         navigation = ServerFolderHistory()
         location = bookmark
         path = bookmark.path
@@ -785,7 +790,8 @@ final class ServerReview {
                         throw RemoteError("The configured archive changed.")
                     }
                     configure(hello, peer: peer)
-                    for jobs in SlugWire.batches(restorationJobs, size: SlugWire.historyBatch) {
+                    let jobs = historyArchive.flatMap { historyStore.restorationJobs[$0] } ?? []
+                    for jobs in SlugWire.batches(jobs, size: SlugWire.historyBatch) {
                         guard case .ok = try await client.command(.resumeHistory(jobs: Array(jobs))) else {
                             throw RemoteError("Could not verify the server’s Undo history.")
                         }
@@ -794,7 +800,12 @@ final class ServerReview {
                         guard saved.root == hello.root, saved.peer == peer else {
                             throw RemoteError("Reconnect to the original server to check the pending save.")
                         }
-                        if !saved.path.starts(with: basePath) {
+                        // A save may have lost its reply after we opened a new
+                        // folder. Its receipt belongs to the original command,
+                        // while the current view and draft belong to this visit.
+                        let keepView = saved.folderJob != true && tab.completedOnce && path == requested &&
+                            path != saved.path && historyStore.serverSteps[saved.job] != nil
+                        if !keepView, !saved.path.starts(with: basePath) {
                             guard let anchor = workspace.serverFolders.items.first(where: {
                                 $0.profileID == location?.profileID && $0.accepts(peer: peer, root: hello.root)
                                     && saved.path.starts(with: $0.path)
@@ -802,7 +813,7 @@ final class ServerReview {
                             navigation = ServerFolderHistory()
                             location = anchor
                         }
-                        destination = saved.path
+                        destination = keepView ? requested : saved.path
                         // A moved folder may no longer exist at the old path.
                         // Use this same receipt to restore the review and Undo.
                         let receipt = try await readReceipt(saved.job)
@@ -816,8 +827,9 @@ final class ServerReview {
                 }
                 let (folder, fallback): (RemoteFolder, String?)
                 if let recovery {
-                    // Verify a pending write in its original folder before considering another visit.
-                    let recursive = recovery.save.includesSubfolders ?? requestedScope ?? includesSubfolders(at: destination)
+                    let original = recovery.save.path == destination || recovery.save.folderJob == true
+                    let recursive = original ? recovery.save.includesSubfolders ?? includesSubfolders(at: destination)
+                        : requestedScope ?? tab.includesSubfolders
                     (folder, fallback) = try await listing(destination, recursive: recursive, using: client, canStop: false)
                 } else {
                     (folder, fallback) = try await latestListing(for: &open, using: client, canStop: !dirty)
@@ -831,7 +843,7 @@ final class ServerReview {
                         guard token == generation, !stopped else { throw CancellationError() }
                         if let effect = try outcome?.confirmedFolder(under: basePath) {
                             try followFolderChange(effect, job: saved.job, listing: folder)
-                            display(folder, recovering: outcome, keepingHistory: resumed)
+                            display(folder, recovering: outcome)
                             navigation.follow(effect)
                             loading = true
                         } else if !resumed { restorePendingReview(saved, folder: folder, outcome: outcome) }
@@ -864,17 +876,22 @@ final class ServerReview {
     private func restorePendingReview(_ saved: PendingServerSave, folder: RemoteFolder, outcome: RemoteResult?) {
         // Resolve the saved position before filtering out an old primary ID.
         // An unconfirmed draft still requires the exact original revisions.
-        display(folder, recovering: outcome)
-        loading = true
+        if folder.path == saved.path {
+            display(folder, recovering: outcome)
+            loading = true
+        }
         let previous = saved.caption.map { [InspectorField.metadata(.caption): SelectionMetadataFieldEdit.set(.text($0))] }
         guard let values = saved.changes ?? previous,
               outcome?.complete != true || outcome?.failures.isEmpty == false || outcome?.stopped == true else { return }
-        let keys = saved.targets.compactMap { target in
+        let remaining = saved.targets.filter { outcome?.targets?[$0.id]?.state.verified != true }
+        guard !remaining.isEmpty else { return }
+        let keys = remaining.compactMap { target in
             rows.first { $0.value.id == target.id && $0.value.revision == target.revision }?.key
         }
-        if dirty {
+        if dirty || folder.path != saved.path {
             unfinishedEdits.append(SubmittedEdit(id: saved.job, keys: Set(keys),
-                name: saved.targets.map(\.name).joined(separator: ", "), values: values, clipboard: nil))
+                name: remaining.map(\.name).joined(separator: ", "), values: values, clipboard: nil,
+                originals: Dictionary(remaining.map { ($0.id, $0.revision) }, uniquingKeysWith: { first, _ in first })))
         } else {
             bindDraft(keys, mode: .grid)
             draft.restoreSubmittedValues(values)
@@ -883,7 +900,7 @@ final class ServerReview {
     }
 
     func display(_ folder: RemoteFolder, history: FolderHistoryMove = .visit, recovering outcome: RemoteResult? = nil,
-                 keepingHistory: Bool = false, returning: ServerFolderHistory.Visit? = nil,
+                 returning: ServerFolderHistory.Visit? = nil,
                  request: UUID? = nil) {
         guard let workspace else { return }
         cancelFieldReads()
@@ -904,10 +921,6 @@ final class ServerReview {
                     $0.appendingPathComponent($1, isDirectory: true)
                 }
                 tab = ReviewTab(lease: FolderLease(location), session: visit?.settings)
-            }
-            if !keepingHistory {
-                historyStore = ReviewUndoHistory()
-                submittedSteps.removeAll()
             }
         } else {
             old = keysAfterRenames(in: folder)
@@ -1275,7 +1288,7 @@ final class ServerReview {
         let key = photo.id
         guard isActive, !photo.hasAmbiguousCompanions, tab.byID[key] == photo,
               let row = rows[key], let source = fields[key], source.problem == nil, source.creators != nil,
-              !unfinishedEdits.contains(where: { $0.keys.contains(key) }) else { return nil }
+              !hasUnfinishedEdit(for: key) else { return nil }
         let submitted = submittedEdits.reduce(source) { current, edit in
             edit.keys.contains(key) ? edit.applying(to: current) : current
         }
@@ -1330,7 +1343,7 @@ final class ServerReview {
 
     func canAdvance(to key: String) -> Bool {
         canEdit && rows[key]?.ambiguous == false && fields[key]?.problem == nil &&
-            !tab.pendingTrashIDs.contains(key) && !unfinishedEdits.contains(where: { $0.keys.contains(key) })
+            !tab.pendingTrashIDs.contains(key) && !hasUnfinishedEdit(for: key)
     }
 
     func readyForEditing(_ keys: [String]) -> Bool {
@@ -1482,15 +1495,45 @@ final class ServerReview {
         if let edit = takeEdit(job) { keepUnfinished(edit) }
     }
 
-    private func keepUnfinished(_ edit: SubmittedEdit) {
+    private func keepUnfinished(_ submitted: SubmittedEdit, excluding verified: Set<String> = []) {
+        let keys = submitted.keys.subtracting(verified)
+        guard !keys.isEmpty else { return }
+        let photos = keys.compactMap { rows[$0] }
+        let edit = SubmittedEdit(id: submitted.id, keys: keys,
+            name: photos.count == keys.count ? photos.map(\.relativeName).sorted().joined(separator: ", ") : submitted.name,
+            values: submitted.values, clipboard: submitted.clipboard,
+            originals: photos.count == keys.count ? Dictionary(uniqueKeysWithValues: photos.map { ($0.id, $0.revision) }) : [:])
         if isActive, !dirty, !draft.isPaste, edit.keys.count == 1, Set(targets) == edit.keys,
            !submittedEdits.contains(where: { !edit.keys.isDisjoint(with: $0.keys) }) {
             bindDraft(targets, mode: workspace?.activeReviewMode ?? .grid)
+            draft = EditorialMetadataDraft(clipboard: edit.clipboard)
             draft.restoreSubmittedValues(edit.values)
             draftBlocked = true
         } else {
             unfinishedEdits.append(edit)
         }
+    }
+
+    func hasUnfinishedEdit(for key: String) -> Bool {
+        guard let row = rows[key] else { return false }
+        return unfinishedEdits.contains { $0.keys.contains(key) || $0.originals[row.id] != nil }
+    }
+
+    func canReview(_ edit: SubmittedEdit) -> Bool {
+        guard canEdit, !dirty, !draft.isPaste, !edit.originals.isEmpty,
+              targets.count == edit.originals.count else { return false }
+        return targets.allSatisfy { key in
+            guard let row = rows[key], edit.originals[row.id] == row.revision else { return false }
+            return fields[key] != nil && fields[key]?.problem == nil
+        }
+    }
+
+    func reviewUnfinishedEdit(_ edit: SubmittedEdit) {
+        guard unfinishedEdits.contains(where: { $0.id == edit.id }), canReview(edit) else { return }
+        bindDraft(targets, mode: workspace?.activeReviewMode ?? .grid)
+        draft = EditorialMetadataDraft(clipboard: edit.clipboard)
+        draft.restoreSubmittedValues(edit.values)
+        discardUnfinishedEdit(edit.id)
     }
 
     func discardUnfinishedEdit(_ id: UUID) {
@@ -1515,7 +1558,9 @@ final class ServerReview {
     /// A command keeps its originating review even if another folder opens.
     @discardableResult
     func enqueue(_ instruction: ServerInstruction, keys: [String], job: UUID = UUID()) -> Task<Void, Never>? {
-        guard canEdit else { return nil }
+        if case .history(let direction) = instruction {
+            guard let step = historyStore.next(direction), replayProblem(step) == nil else { return nil }
+        } else if !canEdit { return nil }
         let submitted = instruction.submitted
         if submitted == nil && draftTargets.count == 1 && !draft.isPaste && dirty {
             endMetadataEditing()
@@ -1529,14 +1574,14 @@ final class ServerReview {
         let previous = beginHistoryStep(action, job: job, keys: keys, name: instruction.historyName)
         guard action == .edit || previous != nil else { return nil }
         let fileKind: RemoteFileJobKind?
-        if case .serverEdit(_, _, let kind) = submittedSteps[job]?.action.effect { fileKind = kind }
+        if case .serverEdit(_, _, let kind) = historyStore.serverSteps[job]?.action.effect { fileKind = kind }
         else if let previous { fileKind = commands.first(where: { $0.status.id == previous })?.files }
         else { fileKind = files?.kind }
         let predecessor = tail, destination = policy, readOrder = order
         let checking = observation
         let selection = PhotoFileSelection(captures, lease: tab.lease)
         let entry = ServerCommand(job: job, instruction: instruction, selection: selection, files: fileKind,
-                                  policy: destination, count: submittedSteps[job]?.action.targets.count ?? keys.count,
+                                  policy: destination, count: historyStore.serverSteps[job]?.action.targets.count ?? keys.count,
                                   queued: predecessor != nil)
         let originalFocus = tab.focus
         let originalSelection = tab.selection
@@ -1594,7 +1639,7 @@ final class ServerReview {
                 workspace?.showJobOutcome(status)
                 return
             }
-            if let previous, submittedSteps[job]?.action.effect?.serverReceipt != previous {
+            if let previous, historyStore.serverSteps[job]?.action.effect?.serverReceipt != previous {
                 // A stopped or refused command has no reversible receipt.
                 return
             }
@@ -1631,6 +1676,8 @@ final class ServerReview {
             var mark: ReviewMarkValue?
             var upload: RemoteUpload?
             let command: RemoteCommand
+            var visit: (any ServerSession)?
+            defer { if let visit { Task { await visit.releaseVisit() } } }
             do {
                 var keys = keys
                 func save(_ patch: XMPPatch, creators: [String]? = nil) -> RemoteCommand {
@@ -1666,14 +1713,26 @@ final class ServerReview {
                     command = .writeMetadata(job: job, targets: photos.map(RemotePhotoVersion.init),
                                              operation: operation, reportProgress: true)
                 case .history:
-                    guard let previous else { return }
+                    guard let previous, let step = historyStore.serverSteps[job]?.action,
+                          let origin = step.serverOrigin, origin.archive == historyArchive, writable else { return }
+                    // The worker verifies the receipt against the issuing directory
+                    // and its current photos. Leave the visible visit's IDs intact.
+                    if origin.path != path {
+                        let session = try await client.anotherVisit()
+                        visit = session
+                        let nested = includesSubfolders(at: origin.path)
+                        _ = try await listing(origin.path, recursive: nested, using: session, canStop: false)
+                    }
                     command = .undo(job: job, previous: previous, reportProgress: true)
                 }
                 guard !entry.stopping else { return }
                 guard connected else { throw RemoteError("Connection lost before saving.") }
-                let record = PendingServerSave(peer: peerID, root: rootID, path: path, job: job, action: action,
+                // A queued edit may have followed an earlier verified folder move.
+                if action == .edit { historyStore.serverSteps[job]?.action.serverOrigin = historyOrigin }
+                let source = historyStore.serverSteps[job]?.action.serverOrigin?.path ?? path
+                let record = PendingServerSave(peer: peerID, root: rootID, path: source, job: job, action: action,
                     targets: photos.map(PendingServerSave.Target.init), caption: nil, previous: previous, changes: submitted,
-                    includesSubfolders: tab.includesSubfolders, folderJob: fileKind?.isFolder == true ? true : nil)
+                    includesSubfolders: source == path ? tab.includesSubfolders : includesSubfolders(at: source), folderJob: fileKind?.isFolder == true ? true : nil)
                 do { try record.store(at: recoveryFile) }
                 catch {
                     throw SlugRefusal(reason: "The edit was not sent. Slug could not record the pending save. \(error.localizedDescription)")
@@ -1681,7 +1740,7 @@ final class ServerReview {
                 recorded = record
                 pending = job
                 do {
-                    let result = try await entry.run(command, on: self, upload: upload)
+                    let result = try await entry.run(command, on: self, using: visit ?? client, upload: upload)
                     if fileKind == .rename, !result.failures.isEmpty || result.stopped == true {
                         for (key, row) in zip(keys, photos) where result.targets?[row.id]?.state != .saved {
                             rejected.insert(key)
@@ -1857,6 +1916,8 @@ final class ServerReview {
 
     private func accept(_ result: RemoteResult, action: History) async {
         guard pending == result.job else { return }
+        let origin = historyStore.serverSteps[result.job]?.action.serverOrigin
+        let otherFolder = origin.map { $0.path != path } ?? false
         var replacements = [String: String]()
         for (id, updated) in result.photos {
             if let verified = result.targets?[id]?.replacedImages {
@@ -1874,12 +1935,15 @@ final class ServerReview {
                 }
             }
         }
-        if !replacements.isEmpty { await workspace?.retainServerArrangement(replacements, in: tab) }
+        if !replacements.isEmpty, let folder = scopeKey(origin?.path ?? path) {
+            await workspace?.retainServerArrangement(replacements, for: folder)
+        }
         if result.copy?.kind.isFolder == true && (!loading || connected) {
             do {
-                if let effect = try result.confirmedFolder(under: basePath) {
-                    let sameView = path == effect.opened
-                    let (listing, _) = try await listing(effect.opened, recursive: tab.includesSubfolders, using: client, canStop: false)
+                if let effect = try result.confirmedFolder(under: origin?.base ?? basePath) {
+                    let destination = otherFolder ? effect.following(path) ?? effect.opened : effect.opened
+                    let sameView = path == destination
+                    let (listing, _) = try await listing(destination, recursive: tab.includesSubfolders, using: client, canStop: false)
                     guard !stopped, pending == result.job else { throw RemoteError("Reopen the server folder.") }
                     try followFolderChange(effect, job: result.job, listing: listing)
                     if sameView {
@@ -1889,7 +1953,7 @@ final class ServerReview {
                         }
                         folders[path] = listing.children
                     } else {
-                        display(listing, keepingHistory: true)
+                        display(listing)
                     }
                     navigation.follow(effect)
                 }
@@ -1899,10 +1963,21 @@ final class ServerReview {
             }
         }
         finish(result, action: action)
-        if result.copy?.kind.isFolder == false, copyStatus?.id == result.job, !result.saved.isEmpty, connected {
+        if (result.copy?.kind.isFolder == false || otherFolder && result.copy == nil),
+           !result.saved.isEmpty, connected, commands.contains(where: { $0.status.id == result.job }) {
             // Publish before accepting another file command. Watch still has
             // the previous issued IDs, including the pre-rename sources.
-            await observeFolder(finishing: result.job)
+            if tab.includesSubfolders {
+                // One watch reply covers only one changed branch. A single
+                // command can affect several branches in the open tree.
+                do {
+                    let (current, _) = try await listing(path, recursive: true, using: client, canStop: false)
+                    let prior = Dictionary(uniqueKeysWithValues: rows.values.map { ($0.id, $0) })
+                    if let change = RemoteFolderChanges(from: prior, children: folders[path] ?? [], to: current) {
+                        _ = applyObservedFolder(current, change: change)
+                    }
+                } catch { offline(error) }
+            } else { await observeFolder(finishing: result.job) }
         }
     }
 
@@ -1922,7 +1997,16 @@ final class ServerReview {
         let template = submittedCommand?.template
         template?.receive(result)
         let edit = takeEdit(result.job)
-        for (key, value) in rows {
+        let step = historyStore.serverSteps[result.job]?.action
+        let issuingPath = step?.serverOrigin?.path ?? path
+        // Receipt IDs belong to the photos before the write. Resolve them once
+        // before publishing the new revisions to the editor and Undo.
+        var verifiedKeys: Set<String> = []
+        if let targets = result.targets, action == .edit {
+            verifiedKeys = Set(rows.compactMap { key, row in targets[row.id]?.state.verified == true ? key : nil })
+            step?.targets = verifiedKeys
+        }
+        for (key, value) in rows where issuingPath == path {
             let state = result.targets?[value.id]?.state
             if state == .failed || state == .partial || state == .uncertain || state == .unattempted ||
                 (result.targets == nil && !result.failures.isEmpty) {
@@ -1979,7 +2063,7 @@ final class ServerReview {
                     details.append("\(group.count) \(label) (\(names)).")
                 }
             }
-            if let edit { keepUnfinished(edit) }
+            if let edit { keepUnfinished(edit, excluding: verifiedKeys) }
             if !result.complete && result.uncertain == nil { details.append("The worker stopped before finishing.") }
             if count > 0 && !result.hasUndoTargets {
                 details.append("Undo is unavailable for this edit. Check the saved files before editing again.")
@@ -1988,7 +2072,7 @@ final class ServerReview {
             message = details.joined(separator: "\n")
             workspace?.reportMetadataSaveIssue(message ?? "Check the save.", at: tab.lease.url, jobID: result.job)
         } else if result.stopped == true && template == nil {
-            if let edit { keepUnfinished(edit) }
+            if let edit { keepUnfinished(edit, excluding: verifiedKeys) }
             let verified = result.targets?.values.count { $0.state.verified } ?? 0
             let total = result.targets?.count ?? verified
             message = "Metadata save stopped after \(verified) of \(total) photos. Check the remaining selection before applying again."
@@ -2026,22 +2110,20 @@ final class ServerReview {
         let keys = Set(request.inputs.captureIDs)
         guard connected, !stopped, request.inputs.lease === tab.lease,
               pending == nil, unresolved == nil, !request.failedSave,
-              !unfinishedEdits.contains(where: { !keys.isDisjoint(with: $0.keys) }) else {
+              !keys.contains(where: { hasUnfinishedEdit(for: $0) }) else {
             throw RemoteError("Check the earlier server edits before using these photos.")
         }
     }
 
-    var downloadAction: ReviewCommandAction {
-        downloadAction { $0.chooseFolder() }
-    }
-
-    func downloadAction(chooseFolder: @escaping (ServerDownloadPicker) -> URL?) -> ReviewCommandAction {
-        let photos = canStartCommand ? tab.selectedCaptures(in: .grid) : []
+    func downloadAction(in mode: ReviewMode = .grid,
+                        chooseFolder: @escaping (ServerDownloadPicker) -> URL? = { $0.chooseFolder() }) -> ReviewCommandAction {
+        let photos = canStartCommand ? workspace?.fileTargets(in: mode) ?? [] : []
+        let inspecting = !tab.usesThumbnailSelection(in: mode)
         let reason: String
         if loading { reason = "Wait for this folder to open." }
         else if !connected { reason = "Reconnect to the server to download photos." }
         else if !canStartCommand { reason = "Finish the pending edit before downloading." }
-        else { reason = "Select photos on the Contact Sheet." }
+        else { reason = inspecting ? "Display a photo to download." : "Select photos in this view." }
         var action = ReviewCommandAction(isEnabled: !photos.isEmpty, reason: reason) {
             [weak self, generation, includeCompanions] in
             guard let self, canStartCommand, !stopped, self.generation == generation else { return }
@@ -2063,7 +2145,7 @@ final class ServerReview {
             }
             acceptDownload(request.inputs.captures, picker: picker, parent: folder)
         }
-        action.title = ShortcutCommand.downloadTitle
+        action.title = ShortcutCommand.downloadTitle(inspecting: inspecting)
         return action
     }
 }
@@ -2090,7 +2172,7 @@ extension ServerReview {
         guard !stopped, connected, job != nil || (!loading && workspace?.isQuitting != true) else { return }
         if let observation { _ = await observation.value; if job == nil { return } }
         let token = generation
-        let completingFiles = job != nil && copyStatus?.id == job
+        let completingFiles = job != nil && commands.contains { $0.status.id == job }
         guard completingFiles || (isActive && !busy && !renderingPrint), pending == nil, unresolved == nil else {
             do { _ = try await client.command(.ping) }
             catch is CancellationError { return }

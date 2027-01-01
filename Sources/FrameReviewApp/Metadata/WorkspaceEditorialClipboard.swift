@@ -22,16 +22,15 @@ final class EditorialClipboard {
 
 @MainActor @Observable
 final class SingleEditorialPaste {
-    let tabID: UUID
-    let origin: ReviewMode
+    var tabID: UUID
+    var origin: ReviewMode
     var capture: PhotoCapture
     var expectedSidecarVersion: XMPVersion
-    var save: PendingMetadataEdit?
     let clipboard: EditorialClipboard
     let draft: EditorialMetadataDraft
 
     func canFollowMark(in store: ReviewMarksStore) -> Bool {
-        save == nil && store.entry(for: capture.id).hasQueuedMark
+        store.entry(for: capture.id).hasQueuedMark
     }
 
     init(tabID: UUID, capture: PhotoCapture, expectedSidecarVersion: XMPVersion,
@@ -48,7 +47,7 @@ final class SingleEditorialPaste {
 extension Workspace {
     func hasPendingEditorialPaste(for id: String) -> Bool {
         if let server = serverReview, server.draft.isPaste, server.dirty, server.draftTargets == [id] { return true }
-        return editorialPastes[id]?.draft.hasPendingChanges == true
+        return editorialPastes[id]?.draft.hasPendingChanges == true || selectionMetadataState.failedPastes[id] != nil
     }
 
     func dismissEmptyPastesLeavingFocus() {
@@ -146,7 +145,8 @@ extension Workspace {
             if marksStore.isWriting(photo.id) && !marksStore.entry(for: photo.id).hasQueuedMark {
                 return "Wait for \(photo.filename) to finish saving."
             }
-            if editorialPastes[photo.id] != nil || draftStore.draft(for: photo.id)?.isDirty == true {
+            if editorialPastes[photo.id] != nil || selectionMetadataState.failedPastes[photo.id] != nil
+                || draftStore.draft(for: photo.id)?.isDirty == true {
                 return "Finish editing \(photo.filename) first."
             }
         }
@@ -271,6 +271,7 @@ extension Workspace {
     func discardEditorialPaste(for capture: PhotoCapture) {
         guard !marksStore.isWriting(capture.id) || editorialPastes[capture.id]?.canFollowMark(in: marksStore) == true else { return }
         editorialPastes.removeValue(forKey: capture.id)
+        selectionMetadataState.failedPastes[capture.id] = nil
         if marksStore.error(for: capture.id) != nil {
             reloadMetadata(capture)
         }

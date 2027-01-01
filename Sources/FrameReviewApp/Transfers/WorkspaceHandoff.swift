@@ -216,7 +216,7 @@ extension Workspace {
 
     private func unappliedMetadataProblem(for photo: PhotoCapture) -> String? {
         if let issue = selectionHandoffBlock(for: photo) { return issue }
-        if hasPendingEditorialPaste(for: photo.id), editorialPastes[photo.id]?.save == nil {
+        if hasPendingEditorialPaste(for: photo.id) {
             return "Save the metadata paste for \(photo.filename) first."
         }
         return nil

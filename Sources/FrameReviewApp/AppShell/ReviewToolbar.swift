@@ -563,7 +563,8 @@ struct ReviewToolbarActionButton: View {
         case .ingest: ("Ingest", "sdcard", "Ingest")
         case .rename: ("Rename", "pencil.and.outline", inspecting ? "Rename the displayed photo" : "Rename selected photos")
         case .copyPhotos where workspace.serverReview != nil:
-            (ShortcutCommand.downloadTitle, ShortcutCommand.downloadSymbol, ShortcutCommand.downloadHelp)
+            (ShortcutCommand.downloadTitle(inspecting: inspecting), ShortcutCommand.downloadSymbol,
+             ShortcutCommand.downloadHelp(inspecting: inspecting))
         case .copyPhotos: ("Copy Photos", "document.on.document", inspecting ? "Copy the displayed photo" : "Copy the selected photos in view")
         case .exportPhotos: (command.title ?? "Export Photos", "square.and.arrow.up", command.title ?? "Export Photos")
         case .findFilename: ("Find", "magnifyingglass", query.map { "Find filter (\($0))" } ?? "Find by Filename")

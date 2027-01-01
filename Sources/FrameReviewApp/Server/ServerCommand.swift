@@ -81,8 +81,8 @@ final class ServerCommand {
         status.canStop = false
     }
 
-    func run(_ command: RemoteCommand, on server: ServerReview, upload: RemoteUpload?) async throws -> RemoteResult {
-        let client = server.client
+    func run(_ command: RemoteCommand, on server: ServerReview, using client: any ServerSession,
+             upload: RemoteUpload?) async throws -> RemoteResult {
         let job = status.id
         status.phase = .running
         status.canStop = files != nil || (status.progress?.total ?? 0) > 1

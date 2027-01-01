@@ -40,7 +40,7 @@ extension ServerSessionTests {
             #expect(tab.visible.map(\.filename) == order)
             #expect(tab.selection == [ids[1], ids[3]] && tab.focus == ids[3])
             #expect(await workspace.flushArrangementSaves())
-            #expect(workspace.reviewUndoHistory.next(.undo) == nil)
+            #expect(workspace.reviewUndoHistory.next(.undo) != nil)
             let key = try #require(tab.arrangementFolderIdentity)
             #expect(try await workspace.arrangementStore.load(for: key) == tab.arrangement)
             #expect(workspace.leaveSlugServer())
@@ -134,7 +134,7 @@ extension ServerSessionTests {
             #expect(tab.sort == .arrangement && tab.survey.rowCounts == [1, 2])
             #expect(tab.survey.frames.map(\.id) == rows.flatMap { $0 })
             #expect(await session.saveCount == 1)
-            #expect(workspace.reviewUndoHistory.next(.undo) == nil)
+            #expect(workspace.reviewUndoHistory.next(.undo) != nil)
             #expect(await workspace.flushArrangementSaves())
         }
     }
@@ -218,7 +218,9 @@ extension ServerSessionTests {
             try await settleOrder(server)
             #expect(server.tab.arrangementFolderIdentity != key)
             oldUndo.perform()
-            #expect(!server.busy && !workspace.reviewCommandAction(.undoReview, surfaceMode: .grid).isEnabled)
+            await workspace.reviewUndoTask?.value
+            #expect(server.path == ["Day Two"] && workspace.workspaceHistoryAction(.redo).isEnabled)
+            try await replay(.redoReview, workspace: workspace, server: server)
             let data = try Data(contentsOf: root.appending(path: "A0.jpg"))
             try data.write(to: root.appending(path: "A2.jpg"), options: .atomic)
             server.open([], history: .back)

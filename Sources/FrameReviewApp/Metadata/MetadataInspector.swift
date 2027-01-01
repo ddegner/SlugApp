@@ -338,7 +338,7 @@ struct MetadataInspector: View {
 
     private func isSaving(_ snapshot: InspectorPresentationSnapshot, session: SelectionMetadataSession?) -> Bool {
         if server != nil { return false }
-        if let session { return session.isSaving }
+        if let session { return session.isSaving && !session.isDirty }
         guard snapshot.pending, let photo = snapshot.capture else { return false }
         return workspace.editorialPastes[photo.id]?.canFollowMark(in: workspace.marksStore) != true
     }

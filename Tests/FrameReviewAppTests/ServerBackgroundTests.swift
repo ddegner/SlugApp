@@ -142,6 +142,41 @@ extension ServerSessionTests {
     }
 
     @Test(arguments: [false, true])
+    func applyingWhileClosingAServerFolderLeavesImmediatelyAndFinishesOnce(disconnect: Bool) async throws {
+        try await fixture(count: 2) { root, workspace, session, server in
+            let keys = server.tab.visible.map(\.id)
+            server.tab.selection = Set(keys)
+            try await eventually { server.readyForEditing(keys) }
+            await session.holdSaves(true)
+            defer { server.stop(); Task { await session.holdSaves(false) } }
+            server.changeCaption("Both originals", keys: keys)
+            if disconnect { workspace.disconnectServer() }
+            else { workspace.reviewCommandAction(.closeFolder, surfaceMode: .grid).perform() }
+            let prompt = try #require(workspace.selectionMetadataState.departure)
+            workspace.resolveSelectionMetadataDeparture(prompt, decision: .save)
+            #expect(workspace.serverReview == nil && !workspace.hasReviewModal)
+            #expect(server.busy && server.connected)
+            try await eventually { server.pending != nil }
+            await session.holdSaves(false)
+            try await eventually { !server.busy && server.connected != disconnect }
+            #expect(await session.saveCount == 1)
+            let sidecars = server.tab.visible.map { root.appending(path: $0.filename + ".xmp") }
+            try #require(sidecars.count == 2)
+            for sidecar in sidecars {
+                #expect(try await XMPStore().read(sidecar).metadata.caption == "Both originals")
+            }
+            let undo = workspace.workspaceHistoryAction(.undo)
+            #expect(undo.isEnabled == !disconnect)
+            if !disconnect {
+                undo.perform()
+                try await eventually { !server.busy }
+                #expect(sidecars.allSatisfy { !FileManager.default.fileExists(atPath: $0.path) })
+                #expect(workspace.serverReview == nil)
+            }
+        }
+    }
+
+    @Test(arguments: [false, true])
     func heldFolderChangeKeepsCommandsAndLostReceiptsInTheirOriginalFolder(loseReply: Bool) async throws {
         try await fixture(count: 2) { root, workspace, session, server in
             let child = root.appending(path: "Child")
@@ -179,11 +214,12 @@ extension ServerSessionTests {
                 next.open(["Child"])
                 try await eventually { next.connected && !next.loading }
                 #expect(next.pending == nil && next.undo.count == 1)
+                #expect(next.path == ["Child"] && next.tab.focus == other.id)
                 #expect(await session.receiptRequests == [job])
                 #expect(await session.saveCount == 1)
             } else {
                 #expect(try await XMPStore().read(child.appending(path: sidecar)).metadata.caption == "Child")
-                #expect(next.undo.count == 1)
+                #expect(next.undo.count == 2)
                 next.history(.undo)
                 try await eventually { !next.busy }
                 #expect(!FileManager.default.fileExists(atPath: child.appending(path: sidecar).path))

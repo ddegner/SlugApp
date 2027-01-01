@@ -91,10 +91,11 @@ struct CaptionAdvanceTests {
             let apply = workspace.metadataSaveAction(in: .grid)
             try #require(apply.isEnabled)
             apply.perform()
-            let submitted = try #require(workspace.editorialPastes[photo.id]?.save)
+            let submitted = try #require(workspace.metadataSaves.write(for: photo.id))
+            #expect(workspace.editorialPastes[photo.id] == nil)
             gate.resume()
             await rating.value
-            await submitted.task?.value
+            await submitted.value
             let result = try await workspace.metadata.read(photo.sidecar)
             #expect(result.metadata.caption == "Copied")
             #expect(result.metadata.rating == 4)
@@ -250,7 +251,7 @@ struct CaptionAdvanceTests {
         }
     }
 
-    @Test func closingAFolderWaitsForAPasteWhoseSaveIsAlreadyPending() async throws {
+    @Test func closingAFolderReleasesTheEditorAndKeepsTheAcceptedPaste() async throws {
         try await withShortlist(mode: .grid, writeMode: .sidecar) { workspace, tab, captures in
             let target = captures[0]
             tab.selection = [target.id]
@@ -261,10 +262,9 @@ struct CaptionAdvanceTests {
             paste.draft.edit(.metadata(.caption), value: .text("Closing"))
             workspace.saveMetadata(target)
             workspace.close(tab)
-            #expect(workspace.selectionMetadataState.departure?.isSaving == true)
-            #expect(workspace.activeTab === tab)
-            try await waitUntil { workspace.selectionMetadataState.departure == nil }
+            #expect(workspace.selectionMetadataState.departure == nil)
             #expect(workspace.tabs.isEmpty && workspace.editorialPastes[target.id] == nil)
+            await workspace.metadataSaves.drainWrites()
             #expect(try await workspace.metadata.read(target.sidecar).metadata.caption == "Closing")
         }
     }
@@ -330,8 +330,9 @@ struct CaptionAdvanceTests {
                 tab.replaceCaptures(scan.captures, complete: true, marks: workspace.marksStore.localSnapshot, ratings: workspace.ratings)
             }
             workspace.resolveSelectionMetadataDeparture(request, decision: .save)
-            try await waitUntil { workspace.selectionMetadataState.departure == nil }
+            #expect(workspace.selectionMetadataState.departure == nil)
             #expect(tab.selection == Set(captures.map(\.id)))
+            await workspace.metadataSaves.drainWrites()
             let updated = try #require(tab.byID[captures[0].id])
             #expect(updated != captures[0])
             #expect(try await XMPStore().readReviewMetadata(for: updated).values.caption == "Verified")
@@ -452,11 +453,13 @@ struct CaptionAdvanceTests {
             )
 
             workspace.saveMetadata(target, advance: true, surfaceMode: .preview)
+            let destination = tab.focused
+            #expect(destination != target)
             try await waitUntil { workspace.metadataPending.isEmpty }
             #expect(try await writer.read(target.sidecar) == external)
-            #expect(workspace.editorialPastes[target.id] != nil)
+            #expect(workspace.hasPendingEditorialPaste(for: target.id))
             #expect(workspace.metadataErrors[target.id] != nil)
-            #expect(tab.focused == target)
+            #expect(tab.focused == destination)
         }
     }
 

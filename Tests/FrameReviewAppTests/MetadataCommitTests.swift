@@ -480,7 +480,7 @@ struct MetadataCommitTests {
         }
     }
 
-    @Test func applyingPasteWhileClosingRequiresBothFiles() async throws {
+    @Test func applyingPasteClosesImmediatelyAndReopeningRetriesOnlyTheFailedFile() async throws {
         let gate = EmbeddingGate(failingCalls: [1])
         try await withPhotos(.rawPlusJPEG, gate: gate) { context in
             let workspace = context.workspace
@@ -494,21 +494,28 @@ struct MetadataCommitTests {
             let enabled = workspace.departureApplyAction(departure).isEnabled
             try #require(enabled)
             workspace.resolveSelectionMetadataDeparture(departure, decision: .save)
-            try await waitUntil { workspace.selectionMetadataState.departure == nil }
-            let sidecar = try field("description", in: context.photo.sidecar)
-            let image = try field("description", in: context.jpeg)
-            try #require(sidecar == "New caption" && image == nil)
-            let stayed = workspace.activeTab === context.tab
-            let retained = workspace.editorialPastes[context.photo.id] != nil
-            try #require(stayed && retained)
+            #expect(workspace.selectionMetadataState.departure == nil)
+            #expect(workspace.activeTab !== context.tab)
+            await workspace.metadataSaves.drainWrites()
+            #expect(try field("description", in: context.photo.sidecar) == "New caption")
+            #expect(try field("description", in: context.jpeg) == nil)
+            #expect(workspace.hasPendingEditorialPaste(for: context.photo.id))
             let saved = try Data(contentsOf: context.photo.sidecar)
-            workspace.close(context.tab)
+
+            workspace.addTab(context.tab.lease, recordsBrowserVisit: false)
+            let reopened = try #require(workspace.activeTab)
+            try await waitUntil { reopened.byID[context.photo.id] != nil }
+            reopened.choose(context.photo.id, extending: false, toggling: false)
+            workspace.loadFocusedMetadata()
+            await workspace.focusedMetadataTask?.value
+            try #require(workspace.editorialPastes[context.photo.id]?.draft === paste)
+            workspace.close(reopened)
             let retry = try #require(workspace.selectionMetadataState.departure)
             try #require(workspace.departureApplyAction(retry).isEnabled)
             workspace.resolveSelectionMetadataDeparture(retry, decision: .save)
-            try await waitUntil { workspace.selectionMetadataState.departure == nil }
-            #expect(workspace.activeTab !== context.tab)
-            #expect(workspace.editorialPastes[context.photo.id] == nil)
+            #expect(workspace.activeTab !== reopened)
+            await workspace.metadataSaves.drainWrites()
+            #expect(!workspace.hasPendingEditorialPaste(for: context.photo.id))
             #expect(try Data(contentsOf: context.photo.sidecar) == saved)
             #expect(try field("description", in: context.jpeg) == "New caption")
             #expect(!workspace.marksStore.hasFailedWrite(for: context.photo.id))

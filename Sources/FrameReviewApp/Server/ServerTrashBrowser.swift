@@ -49,7 +49,7 @@ final class ServerTrashBrowser: Identifiable {
         server.workspace?.serverTrash = nil
         server.message = nil
         if let step = server.historyStore.next(.undo), step.effect?.serverReceipt == batch.id,
-           server.canReplay(step) {
+           server.replayProblem(step) == nil {
             server.history(.undo)
         } else {
             let request: ServerFileRequest = batch.isFolder ? .restoreFolder(batch.id) : .restore(batch.id)

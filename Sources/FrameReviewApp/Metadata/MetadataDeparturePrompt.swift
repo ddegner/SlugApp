@@ -8,7 +8,7 @@ struct MetadataDeparturePrompt: ViewModifier {
 
     func body(content: Content) -> some View {
         let request = workspace.selectionMetadataState.departure
-        let showing = request?.window == role && request?.isSaving == false && response == nil
+        let showing = request?.window == role && response == nil
         // SwiftUI adds Cancel to an alert with a destructive action. A sheet lets
         // Discard keep that role without making Escape a destructive shortcut.
         return content.sheet(isPresented: .constant(showing), onDismiss: finish) {
@@ -17,11 +17,15 @@ struct MetadataDeparturePrompt: ViewModifier {
                     .presentationSizing(.fitted)
             }
         }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didEndSheetNotification)
+            .receive(on: DispatchQueue.main)) { _ in finish() }
     }
 
     // The requested action may itself close the window or present another sheet.
     private func finish() {
-        guard let (request, decision) = response else { return }
+        // SwiftUI can call onDismiss before AppKit detaches the sheet.
+        guard let (request, decision) = response,
+              workspace.windowRouter.window(for: role)?.attachedSheet == nil else { return }
         response = nil
         workspace.resolveSelectionMetadataDeparture(request, decision: decision)
     }

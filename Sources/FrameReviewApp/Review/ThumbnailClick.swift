@@ -14,7 +14,7 @@ final class ThumbnailClick {
         guard workspace.activeTab === tab, workspace.permitsReviewInteraction(in: window),
               tab.usesThumbnailSelection(in: mode),
               tab.byID[photo.id] == photo, tab.positions(in: mode)[photo.id] != nil else { return }
-        guard workspace.pendingMetadataEdit(in: tab.id) != nil,
+        guard workspace.pendingMetadataEdit(.editor, in: tab.id) != nil,
               tab.browsingLeavesEdit(in: mode, movingTo: photo.id) else {
             workspace.browsePhoto(photo.id, in: tab, mode: mode)
             return

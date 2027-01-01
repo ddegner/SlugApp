@@ -42,6 +42,15 @@ final class EditorialMetadataDraft {
         keywordInput = nil
     }
 
+    /// A delayed failure can return fields that the photographer hasn't edited again.
+    func recover(_ changes: InspectorEdits) {
+        for (field, edit) in changes where edits[field] == nil && !checked.contains(field) {
+            if field == .metadata(.keywords), keywordInput != nil { continue }
+            edits[field] = edit
+            checked.insert(field)
+        }
+    }
+
     var isPaste: Bool { clipboard != nil }
 
     private var invalidKeywords: Bool {

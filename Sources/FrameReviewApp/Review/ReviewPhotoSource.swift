@@ -8,7 +8,6 @@ protocol ReviewPhotoSource: AnyObject {
     func markProblem(for capture: PhotoCapture, in tab: ReviewTab) -> String?
     func submitReviewMark(_ value: ReviewMarkValue?, visible: ReviewMarkValue, targets: [PhotoCapture],
                           tab: ReviewTab, mode: ReviewMode, clearingFolder: Bool) -> Task<Void, Never>?
-    func historyAction(_ direction: ReviewHistoryDirection) -> ReviewCommandAction
 }
 
 extension Workspace: ReviewPhotoSource {
@@ -49,21 +48,5 @@ extension ServerReview: ReviewPhotoSource {
                                   holdFrame: holdFrame)
         }
         return task
-    }
-
-    func historyAction(_ direction: ReviewHistoryDirection) -> ReviewCommandAction {
-        guard let step = historyStore.next(direction) else { return .unavailable }
-        let receipt = step.effect?.serverReceipt
-        var reason: String?
-        if case .serverEdit(_, true, _) = step.effect, !tab.includesSubfolders {
-            reason = "Turn on Include Subfolders to reach the photos in this edit."
-        }
-        var action = ReviewCommandAction(isEnabled: canReplay(step), reason: reason) { [weak self] in
-            guard let self, self.historyStore.next(direction) === step,
-                  step.effect?.serverReceipt == receipt else { return }
-            self.history(direction == .undo ? .undo : .redo)
-        }
-        action.title = "\(direction.name) \(step.name)"
-        return action
     }
 }

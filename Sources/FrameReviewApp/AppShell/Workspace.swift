@@ -555,8 +555,9 @@ final class Workspace {
                 guard confirm(.finishTemplate) else { return false }
                 await batchEditor.waitForAllRuns()
             }
+            await waitForAppliedMetadata()
             guard !batchEditor.editing.hasChanges || confirm(.discardTemplate),
-                  selectionMetadataState.departure == nil, pendingMetadataEdit() == nil else { return false }
+                  selectionMetadataState.departure == nil, pendingMetadataEdit(.editor) == nil else { return false }
             if let move {
                 guard confirm(.finishMove), case .success = await move.result else { return false }
             }
@@ -613,9 +614,10 @@ final class Workspace {
     private var unsavedMetadataWarning: String? {
         let dirty = drafts.filter { $0.value.isDirty }
         let failures = marksStore.unresolvedFiles
-        let ids = Set(dirty.keys).union(failures.keys).union(metadataSaves.interruptedSidecars.keys)
+        let unfinished = unfinishedMetadataPhotos
+        let ids = Set(dirty.keys).union(failures.keys).union(metadataSaves.interruptedSidecars.keys).union(unfinished.map(\.id))
         guard !ids.isEmpty else { return nil }
-        let files = Set(dirty.values.map(\.source.url) + failures.values.flatMap(\.keys)
+        let files = Set(unfinished.map(\.primary.url) + dirty.values.map(\.source.url) + failures.values.flatMap(\.keys)
                         + metadataSaves.interruptedSidecars.values.map(\.capture.sidecar))
         let names = files.map(\.lastPathComponent).sorted().prefix(5).joined(separator: ", ")
         let photos = ids.count == 1 ? "1 photo has" : "\(ids.count) photos have"
@@ -929,12 +931,15 @@ final class Workspace {
     }
 
     func close(_ tab: ReviewTab) {
-        if tab === serverReview?.tab { disconnectServer(); return }
-        guard tabs.contains(where: { $0 === tab }) else { return }
+        guard tab === serverReview?.tab || tabs.contains(where: { $0 === tab }) else { return }
         if deferSelectionMetadataDeparture(in: tab.id, resume: { [weak self, weak tab] in
             guard let tab else { return }
             self?.close(tab)
         }) { return }
+        if tab === serverReview?.tab {
+            leaveSlugServer(keepingConnection: true)
+            return
+        }
         ingestGridTabWillClose(tab)
         releaseFolderBrowserContext(tab)
     }
@@ -1701,7 +1706,7 @@ final class Workspace {
             restoreSurvey()
             tab.mode = .grid
             let presentedCapture = lastPresented.flatMap { $0.captureIfVisible(in: tab) }
-            if !wasSurvey, revealInContactSheet, tab.canReviewPhotos, pendingMetadataEdit(in: tab.id) == nil,
+            if !wasSurvey, revealInContactSheet, tab.canReviewPhotos, pendingMetadataEdit(.editor, in: tab.id) == nil,
                let capture = presentedCapture ?? tab.focused ?? tab.visibleSelectionOrFirst {
                 if tab.focus != capture.id {
                     tab.cancelPendingReviewPosition()

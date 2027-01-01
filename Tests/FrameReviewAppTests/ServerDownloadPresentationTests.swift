@@ -4,7 +4,7 @@ import Testing
 @testable import FrameReviewApp
 
 struct ServerDownloadPresentationTests {
-    @MainActor @Test func bothToolbarsDescribeTheContactSheetSelectionDuringInspection() throws {
+    @MainActor @Test func bothToolbarsDescribeTheirOwnDownloadTargets() throws {
         let workspace = testWorkspace()
         let local = ReviewTab(lease: FolderLease(testTemporaryDirectory))
         workspace.folderTabs.append(local)
@@ -22,23 +22,24 @@ struct ServerDownloadPresentationTests {
         let buttons = [ReviewWindow.contactSheet, .preview].map {
             ReviewToolbarActionButton(workspace: workspace, action: .copyPhotos, window: $0)
         }
-        for button in buttons {
+        for (index, button) in buttons.enumerated() {
             let (label, command) = button.presentation
-            #expect(!command.isEnabled)
-            #expect(label.title == "Download Selected…")
-            #expect(label.help == "Select photos on the Contact Sheet.")
+            #expect(command.isEnabled == (index == 1))
+            #expect(label.title == (index == 0 ? "Download Selected…" : "Download Photo…"))
+            if index == 0 { #expect(label.help == "Select photos in this view.") }
+            else { #expect(label.help?.contains("displayed photo") == true) }
         }
         tab.selection = Set(tab.captures.prefix(2).map(\.id))
         let inspected = try #require(tab.captures.last)
         tab.inspect(inspected.id, in: .preview)
         #expect(tab.previewFocused?.filename == "C.jpg")
         let shortcut = try #require(workspace.shortcutLibrary.binding(for: .copyPhotos))
-        for button in buttons {
+        for (index, button) in buttons.enumerated() {
             let (label, command) = button.presentation
             #expect(command.isEnabled)
             #expect(label.title == command.title)
             #expect(label.systemImage == "arrow.down.circle")
-            #expect(label.help?.contains("selected on the Contact Sheet") == true)
+            #expect(label.help?.contains(index == 0 ? "selected photos in this view" : "displayed photo") == true)
             #expect(label.help?.contains(shortcut.displayLabel) == true)
         }
         #expect(workspace.leaveSlugServer())

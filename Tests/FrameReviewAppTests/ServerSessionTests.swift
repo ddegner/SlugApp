@@ -367,6 +367,42 @@ struct ServerSessionTests {
         }
     }
 
+    @Test(arguments: [ReviewMode.preview, .compare, .survey])
+    func downloadUsesTheDisplayedPhotoEvenWithNoSelectionAndKeepsItThroughSetup(mode: ReviewMode) async throws {
+        try await fixture(count: 3) { root, workspace, session, server in
+            let tab = server.tab
+            if mode == .survey {
+                await workspace.registerReviewMark(.tag(true), for: tab.visible, in: tab, mode: .grid)?.value
+                workspace.surveyHasFocus = true
+            }
+            let photos = tab.visible
+            let expected = try #require(server.rows[photos[2].id]?.id)
+            tab.selection = Set(photos.prefix(2).map(\.id))
+            tab.mode = mode
+            if mode == .survey {
+                workspace.refreshSurvey(in: tab)
+                tab.survey.focus = photos[2].id
+                tab.survey.isInspecting = true
+            } else {
+                if mode == .compare { tab.reference = photos[0].id }
+                tab.inspect(photos[2].id, in: mode)
+            }
+            server.writable = false
+            let action = server.downloadAction(in: mode) { _ in
+                tab.inspect(photos[1].id, in: mode)
+                return root.deletingLastPathComponent()
+            }
+            tab.selection = []
+            #expect(!workspace.reviewCommandAction(.copyPhotos, surfaceMode: .grid).isEnabled)
+            #expect(workspace.reviewCommandAction(.copyPhotos, surfaceMode: mode).isEnabled)
+            #expect(!workspace.reviewCommandAction(.copyOnServer, surfaceMode: mode).isEnabled)
+            action.perform()
+            try await eventually { !server.busy }
+            #expect(await session.downloads == [[expected]])
+            #expect(tab.selection.isEmpty)
+        }
+    }
+
     @Test func downloadKeepsTheAcceptedOrderAndCompanionsAcrossPresentation() async throws {
         try await fixture(count: 3) { root, workspace, session, server in
             let tab = server.tab
@@ -399,7 +435,7 @@ struct ServerSessionTests {
         }
     }
 
-    @Test func filteredLightTablePhotoLoadsWithoutBecomingADownloadTarget() async throws {
+    @Test func filteredLightTablePhotoIsADownloadTargetOnlyInItsOwnView() async throws {
         try await fixture(count: 2, seed: ReviewMarkValue.tag(true).patch) { _, workspace, session, server in
             try await eventually { server.fields.count == 2 }
             await session.renderPreviews(using: workspace.media)
@@ -413,10 +449,10 @@ struct ServerSessionTests {
             try #require(tab.position[tagged.id] == nil)
             tab.choose(tagged.id, in: .survey, gesture: .toggle)
             #expect(tab.hasSelection(in: .survey))
-            #expect(!server.downloadAction.isEnabled)
+            #expect(!server.downloadAction(in: .grid).isEnabled)
             let download = workspace.reviewCommandAction(.copyPhotos, surfaceMode: .survey)
-            #expect(!download.isEnabled)
-            #expect(download.disabledReason == "Select photos on the Contact Sheet.")
+            #expect(download.isEnabled)
+            #expect(download.title == "Download Selected…")
             let thumbnail = await server.image(tagged.id, size: 384)
             let preview = await server.image(tagged.id, size: 2048, priority: .preview)
             #expect(thumbnail != nil && preview != nil)
@@ -845,6 +881,35 @@ struct ServerSessionTests {
         }
     }
 
+    @Test func failedBatchRetainsChecksWithoutTakingOverTheNextPhoto() async throws {
+        try await fixture(count: 3) { _, workspace, session, server in
+            let tab = server.tab
+            let keys = tab.captures.prefix(2).map(\.id)
+            let next = tab.captures[2].id
+            tab.selection = Set(keys)
+            try await eventually { server.fields.count == 3 }
+            server.changeCaption("First two", keys: keys)
+            await session.refuseNextSave()
+            workspace.select(next)
+            let prompt = try #require(workspace.selectionMetadataState.departure)
+            workspace.resolveSelectionMetadataDeparture(prompt, decision: .save)
+            #expect(tab.selection == [next] && !workspace.hasReviewModal)
+            server.changeCaption("Keep typing", keys: [next])
+            try await eventually { !server.busy }
+            let failed = try #require(server.unfinishedEdits.first)
+            #expect(failed.keys == Set(keys) && failed.values[.metadata(.caption)] == .set(.text("First two")))
+            #expect(tab.selection == [next] && tab.focus == next && server.caption == "Keep typing")
+            server.acknowledge()
+            #expect(!server.canReview(failed))
+            server.discardDraft()
+            tab.selection = Set(keys)
+            try #require(server.canReview(failed))
+            server.reviewUnfinishedEdit(failed)
+            #expect(server.draft.checked == [.metadata(.caption)] && server.caption == "First two")
+            #expect(await session.saveCount == 1)
+        }
+    }
+
     @Test func remoteSelectionUsesTheSameApplyDiscardAndUncheckedFieldRules() async throws {
         try await fixture(count: 3) { _, workspace, session, server in
             let keys = server.tab.captures.prefix(2).map(\.id)
@@ -856,7 +921,7 @@ struct ServerSessionTests {
             var resumed = false
             #expect(workspace.deferSelectionMetadataDeparture { resumed = true })
             let prompt = try #require(workspace.selectionMetadataState.departure)
-            #expect(!prompt.isSaving && prompt.applyTitle == "Apply to 2 Photos")
+            #expect(prompt.applyTitle == "Apply to 2 Photos")
             #expect(workspace.departureApplyAction(prompt).isEnabled)
             await session.holdSaves(true)
             workspace.resolveSelectionMetadataDeparture(prompt, decision: .save)

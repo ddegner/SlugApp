@@ -117,7 +117,7 @@ extension ServerSessionTests {
             tab.inspect(tagged[1].id, in: .grid)
             server.open(["Second"])
             try await eventually { !server.loading && server.path == ["Second"] }
-            #expect(server.undo.isEmpty)
+            #expect(server.undo.count == 1)
             server.open(["Missing"])
             try await eventually { !server.loading && !server.connected }
             #expect(server.navigation.back == [[]] && server.navigation.forward.isEmpty)

@@ -55,6 +55,48 @@ extension ServerSessionTests {
         }
     }
 
+    @Test func historyKeepsTheOriginalFolderThroughBrowsingAndDisconnect() async throws {
+        try await fixture { root, workspace, session, server in
+            let other = root.appending(path: "Other")
+            let image = root.appending(path: "A0.jpg")
+            let xmp = image.appendingPathExtension("xmp")
+            try FileManager.default.createDirectory(at: other, withIntermediateDirectories: false)
+            try FileManager.default.copyItem(at: image, to: other.appending(path: "A0.jpg"))
+            let tab = server.tab
+            await workspace.registerReviewMark(.tag(true), for: tab.captures, in: tab, mode: .grid)?.value
+            let saved = try Data(contentsOf: xmp)
+            server.open(["Other"])
+            try await eventually { !server.loading && server.path == ["Other"] }
+            let view = server.tab
+            view.selection = Set(view.visible.map(\.id))
+            let selected = view.selection
+            workspace.workspaceHistoryAction(.undo).perform()
+            try await eventually { !server.busy }
+            #expect(view === server.tab && view.selection == selected)
+            #expect(!FileManager.default.fileExists(atPath: xmp.path))
+            #expect(!FileManager.default.fileExists(atPath: other.appending(path: "A0.jpg.xmp").path))
+            try #require(workspace.leaveSlugServer())
+            let disabled = workspace.workspaceHistoryAction(.redo)
+            #expect(!disabled.isEnabled && disabled.disabledReason?.contains("Reconnect") == true)
+            let otherState = root.deletingLastPathComponent().appending(path: "OtherAccount")
+            try FileManager.default.createDirectory(at: otherState, withIntermediateDirectories: false,
+                                                    attributes: [.posixPermissions: 0o700])
+            let otherAccount = try InProcessServer(root: root, state: otherState, peer: "other-client")
+            let otherReview = try await attach(workspace, otherAccount)
+            try await eventually { !otherReview.busy }
+            #expect(workspace.workspaceHistoryAction(.redo).disabledReason?.contains("Reconnect") == true)
+            try #require(workspace.leaveSlugServer())
+            let reopened = try await attach(workspace, session)
+            reopened.writable = false
+            #expect(!workspace.workspaceHistoryAction(.redo).isEnabled)
+            reopened.writable = true
+            #expect(!FileManager.default.fileExists(atPath: xmp.path))
+            workspace.workspaceHistoryAction(.redo).perform()
+            try await eventually { !reopened.busy }
+            #expect(try Data(contentsOf: xmp) == saved)
+        }
+    }
+
     @Test func historyRefusesAnArrivingPhotoAtTheSamePath() async throws {
         for redo in [false, true] {
             try await fixture { root, workspace, _, server in
@@ -81,7 +123,7 @@ extension ServerSessionTests {
                 #expect(try Data(contentsOf: image) == bytes)
                 let after = try? Data(contentsOf: xmp)
                 #expect(before == after)
-                #expect(server.undo.isEmpty && server.redo.isEmpty)
+                #expect((redo ? server.redo : server.undo).count == 1)
                 #expect(server.connected && server.pending == nil)
                 #expect(server.message != nil)
             }

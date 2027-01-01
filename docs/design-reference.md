@@ -103,7 +103,7 @@ Resolve the target in the window where the command began. Keyboard focus routes 
 | Command | Among thumbnails | Inspecting one photograph |
 | --- | --- | --- |
 | Tag, rate, label, caption, paste, embed or import from a paired JPEG | Use this view’s selection in display order. With none selected, use the focused image and leave selection empty. With neither, disable the edit. | Edit the displayed photo alone, including the candidate in Compare. Protect the pinned reference. |
-| Rename, Move to Trash, Copy, Reveal, Copy Photos, Print, Duplicate, Open in macOS Preview | Require a selection. | Use the inspected photograph alone, even if it belongs to a selected group. |
+| Rename, Move to Trash, Copy, Reveal, Copy Photos, Download, Copy on Server, Print, Duplicate, Open in macOS Preview | Require a selection in this view’s results. | Use the inspected photograph alone, regardless of selection. |
 | Export and explicit Batch Template | Use the selection in the originating results. | Keep that selection. Neither focus nor a reference can substitute for it. |
 | Select All and Deselect Photos | Use this window’s results. Leave picks outside them alone, even if the other window is empty. | Disable both during Preview, Compare and Light Table inspection, including the filmstrip. Text fields keep native selection. |
 
@@ -133,7 +133,11 @@ Escape from Preview returns to the Contact Sheet with focus and selection intact
 
 ### Mark, filter and arrange
 
-**T** tags the targets if any are untagged and untags them if all are tagged. Read an unknown tag before deciding. Follow the last accepted tag decision even if that save fails. Two rapid toggles return to the original state. Explicit Tag and Untag check every selected destination, even if the displayed value already agrees. Applying **Black** writes `Trash` to XMP. Display both `Black` and `Trash` as Black. Preserve the spelling on unrelated edits. Read a legacy label until explicitly cleared.
+**T** toggles the tag on one photo. For a group, tag all the photos if any are untagged. If all are tagged, untag them all. Read an unknown tag before deciding. Follow the last accepted tag decision even while it saves or if that save fails. Explicit Tag and Untag check every selected destination, even if the displayed value already agrees.
+
+Two quick presses on the same photos restore their starting tags only when they were all tagged or all untagged. With A tagged and B untagged, the first press tags both and the second untags both. To restore the original mix after the first press, use **Undo**.
+
+Applying **Black** writes `Trash` to XMP. Display both `Black` and `Trash` as Black. Preserve the spelling on unrelated edits. Read a legacy label until explicitly cleared.
 
 **Filter from the toolbar or status bar.** Contact Sheet and Preview share the same filter controls. Tags, zero and stars stay neutral in both appearances. Fill shows which filters are on. Keep the controls quiet at rest and restore contrast and swatch color when a control has focus or the pointer is over it in the active window. Outline swatches so Black stays visible on a dark photo. The Contact Sheet, filmstrip and Light Table use the same label text for VoiceOver.
 
@@ -217,14 +221,16 @@ A writable, identifiable photograph can accept another edit while waiting for a 
 
 ### Batch edits and pastes
 
-**Resolve a batch edit or paste before leaving.** A batch edit follows the originating selection while being prepared. Show the count and hold the actual members and field choices at Apply. Move freely between fields. **Apply** and **Save Metadata** (⌘S by default) write the checked fields immediately without asking for confirmation. If the photographer leaves while that save is running, wait quietly for the result.
+**Apply and keep working.** Follow the originating selection while preparing a batch edit. Show the affected count. **Apply** and **Save Metadata** (⌘S by default) submit a batch edit or paste once, without confirmation. Write only checked fields, including deliberate clears. Keep the exact photos and destinations chosen at that moment. Let the photographer browse, inspect and type while the save runs.
 
-Ask only when the photographer leaves with unapplied changes. Keep a batch edit or paste open while Details still targets the same photos. This includes deselecting the sole selected photo when it keeps focus. Closing the other review window leaves the visible editor in place. Resolve changes before leaving the editor, browsing to a different editing target, inspecting, switching review windows or folders, closing or quitting. Keep the original targets and the requested destination together. Show one decision in the originating window. Settings, panel controls and Reset Layout follow this rule when hiding Details.
+**Ask only when leaving with unapplied changes.** Move freely between fields. Keep the edit open while Details still targets the same photos, including when the sole selected photo is deselected but keeps focus. Closing the other review window leaves the visible editor in place. Ask once in the originating window before leaving the editor, changing targets, inspecting, switching review windows or folders, closing or quitting. Settings, panel controls and Reset Layout follow this rule when hiding Details.
 
 - Offer only **Apply** and **Discard**. Make **Apply to 2 Photos** the default, using the actual count. For one photo, also name the file in the message. Return confirms Apply only once the dialog is visible.
 - **Discard** drops the proposed changes and continues without writing. Escape never discards an edit. If Apply is unavailable, explain why and let Escape return to the original edit for correction.
-- Continue the requested action once, after a successful save or Discard. On failure, stay with the original photos and retain the edit for correction. Direct edits to one photo still autosave. Reusable templates keep their own controls.
+- Once Slug accepts the edit, continue the requested action immediately and exactly once. Leaving during the save never prompts for that edit again. If Slug cannot accept the edit, explain why and keep it open for correction.
 - Keep the actual requested photos through the decision. Compare and Pin keep both frames. Select All keeps the original results. Follow verified edits. A new arrival or replacement with the same name cannot take a target’s place.
+
+**If the save later fails or remains unconfirmed,** report it and keep the unresolved fields and checks with the original photos for correction. Preserve verified changes, the current view, selection, keyboard focus and newer text. Only work that [depends on the save](#partial-saves) needs its result. [Quit](#quit-and-update) still waits for accepted saves.
 
 **Keep a paste on the same photo.** A tag, star rating or color label saves independently. Leave the proposed fields and checks in place. Apply may follow a mark immediately. Count the focused image when deciding whether a filter would hide it, even if unselected. Ask before a mark or filter takes the photographer away from that photo or changes the editing selection. Keep quiet if both stay in place.
 
@@ -355,13 +361,15 @@ Use the recorded captures, names, numbers, prepared metadata and original workin
 
 ### Copy and download
 
-**Copy Photos** uses [the file targets](#targets). Show the eligible count and exclusions before acceptance. Keep the chosen order and file types. Count only photos with a matching image. Resolve current companions after earlier saves, keeping the chosen JPEG embedding setting if an XMP arrives. Include an owned ACR with Both files, even for a standalone JPEG. Omit it for Developed or JPEG alone. A plain copy preserves the chosen bytes.
+**Copy Photos** (⌘Y by default) uses [the same file targets](#targets) in local and server folders. With A and B selected and C focused, ⌘Y offers to copy A and B in display order. Inspect C and the same shortcut offers C alone, leaving A and B selected. Keep those targets through setup, even if the photographer moves on.
+
+Show the eligible count and exclusions before acceptance. Keep the chosen order and file types. Count only photos with a matching image. Resolve current companions after earlier saves, keeping the chosen JPEG embedding setting if an XMP arrives. Include an owned ACR with Both files, even for a standalone JPEG. Omit it for Developed or JPEG alone. A plain copy preserves the chosen bytes.
 
 Check the names and [file ownership](#make-the-edit-portable-and-explicit) together for each destination. Refuse a layout that would merge two photographs. When numbering resolves a conflict, use one unused stem for the whole photo. Stop if an arrival reassigned a chosen companion. Check every file at every destination.
 
 **Copy on Server** requires write access and accepts up to 2,000 photos. Use Copy Photos targets, patterns and the file choices below. Browse destinations within the same shortcut without disturbing the source view. Remember parents separately for each account, archive and shortcut. Check the entire selection and refuse overwrites before copying. Copy on the server without a download. Stop between photos. Undo sets aside verified outputs only. Redo checks their identities and destination names.
 
-**Download Selected…** uses the Contact Sheet selection in display order, even while inspecting a different photo. A selection entirely hidden from the sheet leaves Download disabled. Use the Copy Photos shortcut and the same command in File, the sidebar, both toolbars and the Command Bar. Keep the Include Companions default in effect when invoked. Read-only access is sufficient.
+**Download to the Mac.** In a server folder, the Copy Photos shortcut opens the download choices, even with read-only access. Label the command **Download Selected…** among thumbnails and **Download Photo…** during inspection. Use the same targets and labels in File, the sidebar, both toolbars and the Command Bar. Keep the Include Companions default in effect when invoked.
 
 - With Include Companions on, start at All with sidecars and audio. Otherwise start at Primary file alone. Changes in the picker apply to this download only. Offer All, Developed Image, JPEG, RAW and Primary file. Primary means the RAW in a pair or the single image. Count photos and disable empty choices.
 - Carry XMP and audio only when requested for a matching photo. Include adjustments with All, Primary file or RAW. Keep original names and bytes. Never fetch excluded files or download a sidecar alone.
@@ -524,7 +532,11 @@ Restore a mark with its image, never a sidecar alone. If a TIFF returns before a
 
 Remove an Export destination, delete a saved metadata template or load over an unfinished template immediately. Each command gets one named Undo and Redo in its window. Restore the destination’s settings and position, the template’s identity and rules, or the draft’s values, checks, origin and Revert baseline. Preserve other presets and later edits. Loading a template never writes a photo.
 
-**On a server,** keep one history for the open folder. Bind an Undo requested during a save to that job alone. If it fails without verified changes or does nothing, leave the older step untouched. Complete one reversal at a time. A layout change made during a save comes back first. Local arrangements work with read-only access. Reversing file edits needs write access. Changing folders or disconnecting clears that remote history.
+**Browsing preserves Undo and Redo.** Keep each step with its original photos and folders for the session. Switching folders, closing a tab or opening a copy’s destination leaves the history intact. After **Copy on Server** opens the destination, Undo can still set aside the verified copies and Redo can restore them. Keep the photographer in the current view.
+
+**On a server,** keep history through a disconnect. If a file change cannot be undone or redone, explain why and keep that step in place. Never skip to an older step. After reconnecting, wait for the photographer to ask again. Require write access to the same archive under the original account. Check the original folders, files and any [unconfirmed result](#stop-at-the-first-failure) before making changes. Local arrangements work with read-only access.
+
+Bind an Undo requested during a save to that job alone. If it fails without verified changes or does nothing, leave the older step untouched. Complete one reversal at a time. A layout change made during a save comes back first.
 
 Refresh affected filters while preserving the photographer's place. Showing affected photos is a separate action. Identify irreversible effects before submission. Removing a remote publication, if supported, requires a separate command and cannot retract copies already received.
 

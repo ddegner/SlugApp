@@ -86,7 +86,7 @@ extension ServerReview {
            draft.isPaste || draftTargets.count > 1 || draftBlocked || draft.hasInvalidKeywords {
             return "Apply or discard the pending metadata changes first."
         }
-        if unfinishedEdits.contains(where: { !keys.isDisjoint(with: $0.keys) }) { return "Resolve the failed edit first." }
+        if keys.contains(where: { hasUnfinishedEdit(for: $0) }) { return "Resolve the failed edit first." }
         return nil
     }
 }

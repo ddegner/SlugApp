@@ -470,6 +470,7 @@ struct BatchTemplateReviewTests {
             try await requestInspectionAndRespond(with: "\r", code: 36)
             #expect(!session.isDirty && tab.mode == .preview)
             #expect(tab.previewFocused?.id == frames[2].id)
+            await session.saveTask?.value
             for photo in frames.prefix(2) {
                 #expect(try await workspace.metadata.read(photo.sidecar).metadata.caption == "Confirm once")
             }
@@ -775,14 +776,62 @@ struct BatchTemplateReviewTests {
             let before = try folderBytes(tab)
             if applyBeforeLeaving { workspace.metadataSaveAction(in: .grid).perform() }
             workspace.select(frames[2].id)
-            let departure = try #require(workspace.selectionMetadataState.departure)
-            #expect(departure.isSaving == applyBeforeLeaving)
-            if !applyBeforeLeaving { workspace.resolveSelectionMetadataDeparture(departure, decision: .save) }
+            if !applyBeforeLeaving {
+                let departure = try #require(workspace.selectionMetadataState.departure)
+                workspace.resolveSelectionMetadataDeparture(departure, decision: .save)
+                workspace.resolveSelectionMetadataDeparture(departure, decision: .save)
+            }
+            #expect(workspace.selectionMetadataState.departure == nil && tab.selection == [frames[2].id])
             try await #require(session.saveTask).value
-            await waitForDeparture(in: workspace)
-            #expect(tab.selection == session.scope.captureIDs)
+            #expect(tab.selection == [frames[2].id])
+            #expect(!workspace.deferSelectionMetadataDeparture { Issue.record("Unexpected resumption") })
+            tab.selection = session.scope.captureIDs
+            workspace.refreshSelectionMetadata()
+            #expect(workspace.selectionMetadataSession === session)
             #expect(session.isDirty && session.message != nil)
             #expect(try folderBytes(tab) == before)
+        }
+    }
+
+    @Test(arguments: [false, true])
+    func acceptedBatchKeepsNewTypingAndOnlyRecoversFailedWork(fail: Bool) async throws {
+        let gate = EmbeddingGate(pauses: 1, failingCalls: fail ? [2] : [])
+        try await withMetadataFrames(count: 3, paired: false, writer: XMPStore(),
+                                     sidecars: XMPStore(beforePublish: gate.pause)) { workspace, tab, frames, _ in
+            defer { gate.resumeAll() }
+            workspace.preferences.metadataWriteMode = .sidecar
+            tab.selection = Set(frames.prefix(2).map(\.id))
+            let session = try await readySelection(in: workspace)
+            workspace.editSelectionMetadata(.metadata(.headline), value: .text("Only A and B"))
+            let next = frames[2]
+            var moves = 0
+            workspace.select(next.id) { moves += 1 }
+            let prompt = try #require(workspace.selectionMetadataState.departure)
+            workspace.resolveSelectionMetadataDeparture(prompt, decision: .save)
+            workspace.resolveSelectionMetadataDeparture(prompt, decision: .save)
+            #expect(moves == 1 && tab.focus == next.id && !workspace.hasReviewModal)
+            let save = try #require(session.saveTask)
+            try await gate.wait(for: 1)
+            #expect(workspace.pendingMetadataEdit(.editor, in: tab.id) == nil)
+            #expect(workspace.pendingMetadataEdit(in: tab.id) != nil)
+            workspace.loadFocusedMetadata()
+            await workspace.focusedMetadataTask?.value
+            workspace.updateMetadata(next) { $0.caption = "New text on C" }
+            #expect(workspace.drafts[next.id]?.value.caption == "New text on C")
+            gate.resumeAll()
+            await save.value
+            #expect(moves == 1 && tab.focus == next.id && tab.selection == [next.id])
+            #expect(workspace.drafts[next.id]?.value.caption == "New text on C")
+            #expect(try await workspace.metadata.read(frames[0].sidecar).metadata.headline == "Only A and B")
+            #expect(try await workspace.metadata.read(next.sidecar).metadata.headline == nil)
+            #expect(session.isDirty == fail)
+            if fail {
+                #expect(session.draft.checked == [.metadata(.headline)])
+                #expect(session.execution?.result?.outcomes.map(\.status) == [.saved, .failed])
+                #expect(workspace.pendingMetadataEdit(matching: { $0 == frames[0].id }) == nil)
+                #expect(workspace.pendingMetadataEdit(matching: { $0 == frames[1].id }) != nil)
+            }
+            await workspace.drainMetadataAutosaves()
         }
     }
 
@@ -1246,8 +1295,8 @@ struct BatchTemplateReviewTests {
             let write = try #require(session?.saveTask ?? workspace.metadataSaves.write(for: targets[0].id))
             var moves = 0
             workspace.select(next.id) { moves += 1 }
-            #expect(workspace.selectionMetadataState.departure?.isSaving == true)
-            #expect(workspace.metadataSaves.acceptedEdits.count == 1 && moves == 0)
+            #expect(workspace.selectionMetadataState.departure == nil && tab.focus == next.id)
+            #expect(workspace.metadataSaves.acceptedEdits.count == 1 && moves == 1)
             host.layoutSubtreeIfNeeded()
             #expect(window.attachedSheet == nil)
             await write.value
@@ -1347,7 +1396,7 @@ struct BatchTemplateReviewTests {
             let save = workspace.metadataSaveAction(in: .grid)
             #expect(!save.isEnabled && save.disabledReason?.contains(first.filename) == true)
             workspace.saveSelectionMetadata(in: session.scope)
-            try await #require(session.saveTask).value
+            #expect(session.saveTask == nil && workspace.metadataSaves.acceptedEdits.isEmpty)
             #expect(session.isDirty && session.message?.contains(first.filename) == true)
             #expect(throws: BatchTemplateReviewError.self) {
                 try workspace.startBatchTemplate(CaptionTemplate(caption: "Template caption"))

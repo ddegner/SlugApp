@@ -92,7 +92,7 @@ extension Workspace {
         let requested = tab.pendingFinderPhotos
         tab.pendingFinderPhotos = []
         guard !isQuitting else { return }
-        guard !hasReviewModal, pendingMetadataEdit(in: tab.id) == nil,
+        guard !hasReviewModal, pendingMetadataEdit(.editor, in: tab.id) == nil,
               !(contactSheetWindow?.firstResponder is NSTextView) else {
             notice = "Couldn’t select the photos from Finder while a dialog or edit was open. Finish it and try Open With again."
             return

@@ -9,11 +9,6 @@ struct ArrangementWrite {
 }
 
 extension Workspace {
-    private func layoutHistory(in tab: ReviewTab) -> ReviewUndoHistory {
-        if let server = serverReview, server.tab === tab { return server.historyStore }
-        return reviewUndoHistory
-    }
-
     func resetArrangement(in tab: ReviewTab) {
         tab.cancelArrangementLoad()
         tab.arrangementFolder = nil
@@ -134,7 +129,7 @@ extension Workspace {
     }
 
     private func changeSurveyRows(_ change: SurveyRowChange, in tab: ReviewTab) {
-        let history = layoutHistory(in: tab)
+        let history = reviewUndoHistory
         guard history.replaying == nil else { return }
         let action = history.begin("\(ReviewMode.survey.rawValue) layout", leases: [], targets: [])
         change.apply(.redo)
@@ -217,27 +212,28 @@ extension Workspace {
 
     /// A recovered receipt may be the first thing we see after reopening a
     /// folder. Its previous revisions can still be in the Mac's saved order.
-    func retainServerArrangement(_ revisions: [String: String], in tab: ReviewTab) async {
-        guard !revisions.isEmpty, serverReview?.tab === tab, let folder = tab.arrangementFolderIdentity else { return }
-        await tab.arrangementTask?.value
+    func retainServerArrangement(_ revisions: [String: String], for folder: String) async {
+        let tab = arrangementTabs(for: folder).first
+        await tab?.arrangementTask?.value
         var saved: ReviewArrangement?
-        if tab.arrangement == nil, pendingArrangements[folder] == nil {
+        if tab?.arrangement == nil, pendingArrangements[folder] == nil {
             do { saved = try await arrangementStore.load(for: folder) }
             catch {
                 notice = "Couldn’t open the saved arrangement. \(error.localizedDescription)"
                 return
             }
         }
-        guard serverReview?.tab === tab, tab.arrangementFolderIdentity == folder,
-              var arrangement = tab.arrangement ?? pendingArrangements[folder] ?? saved else { return }
+        guard var arrangement = tab?.arrangement ?? pendingArrangements[folder] ?? saved else { return }
         let updates = Dictionary(uniqueKeysWithValues: revisions.map {
             ("revision/" + $0.key, "revision/" + $0.value)
         })
         guard arrangement.replaceVerifiedImages(updates) else { return }
-        tab.cancelArrangementLoad()
-        tab.arrangementFolder = folder
-        tab.arrangement = arrangement
-        tab.arrangementGeneration = nil
+        if let tab, tab.arrangementFolderIdentity == folder {
+            tab.cancelArrangementLoad()
+            tab.arrangementFolder = folder
+            tab.arrangement = arrangement
+            tab.arrangementGeneration = nil
+        }
         saveArrangement(arrangement, for: folder)
     }
 
@@ -295,14 +291,14 @@ extension Workspace {
 
     private func recordArrangementAction(before: ReviewArrangement?, after: ReviewArrangement, in tab: ReviewTab,
                                          folder: String) -> ArrangementWrite {
-        let history = layoutHistory(in: tab)
+        let history = reviewUndoHistory
         let action = history.begin("photo arrangement", leases: [tab.lease], targets: [])
         return ArrangementWrite(history: history, action: action,
                                 change: ReviewArrangementChange(folder: folder, before: before, after: after))
     }
 
     private func replayingArrangement(in tab: ReviewTab) -> Bool {
-        guard case .arrangement(let change) = layoutHistory(in: tab).replaying?.effect else { return false }
+        guard case .arrangement(let change) = reviewUndoHistory.replaying?.effect else { return false }
         return change.folder == tab.arrangementFolderIdentity
     }
 

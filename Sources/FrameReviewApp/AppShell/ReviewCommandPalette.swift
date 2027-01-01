@@ -335,7 +335,8 @@ private struct ReviewCommandPalette: View {
         let action = workspace.paletteAction(result, surfaceMode: surfaceMode)
         let enabled = action.isEnabled
         let guide: String? = switch command {
-        case .copyPhotos where result.isDownload: ShortcutCommand.downloadHelp
+        case .copyPhotos where result.isDownload:
+            ShortcutCommand.downloadHelp(inspecting: workspace.activeTab?.usesThumbnailSelection(in: surfaceMode) == false)
         case .printKeyboardShortcuts: "Opens a printable card with your current shortcuts and export destinations in macOS Preview."
         case .customizeExportPlugins: "Opens the export plugin source and examples on GitHub."
         default: nil

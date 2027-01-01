@@ -286,6 +286,14 @@ extension Workspace {
     func loadFocusedMetadata(force: Bool = false, advancing: Bool = false, in window: ReviewWindow? = nil) {
         publishPreviewTargets()
         dismissEmptyPastesLeavingFocus()
+        if let tab = activeTab, let photo = editingPhoto(in: window),
+           let paste = selectionMetadataState.failedPastes[photo.id], paste.capture.matchesEditTarget(photo),
+           editorialPastes[photo.id] == nil, draftStore.draft(for: photo.id)?.isDirty != true {
+            paste.tabID = tab.id
+            paste.capture = photo
+            paste.origin = window.map { reviewMode(for: $0) } ?? activeReviewMode
+            editorialPastes[photo.id] = selectionMetadataState.failedPastes.removeValue(forKey: photo.id)
+        }
         finishMetadataAutosavesLeavingFocus()
         if let serverReview {
             cancelFocusedMetadata()
@@ -940,12 +948,17 @@ extension Workspace {
         let session = draftStore.session(for: id)
         let lease = tab.lease
         let patch = edits.patch
-        if paste == nil {
-            session.submit(edits, id: history.id)
-            checkpointInspectorUndo(captureID: id)
+        if paste != nil {
+            // Hand the checked paste to the same editor that tracks typing
+            // after a direct Save. Its completion must preserve newer text.
+            editorialPastes[id] = nil
+            var displayed = draft
+            displayed.value = edits.applying(to: draft.value)
+            setMetadataDraft(displayed, for: id)
         }
+        session.submit(edits, id: history.id)
+        checkpointInspectorUndo(captureID: id)
         let command = PendingMetadataEdit(.save(history.id, policy), captures: [capture])
-        paste?.save = command
         ReviewTrace.record("metadata_save_queued")
         let pasteInput = paste.map {
             EditorialPasteInput(snapshot: $0.clipboard.snapshot, expectedSidecarVersion: $0.expectedSidecarVersion)
@@ -1024,7 +1037,19 @@ extension Workspace {
                 let current = saveState.value.capture
                 let currentID = current.id
                 session.finish(history.id)
-                paste?.save = nil
+                if let paste, !result.isSuccessful {
+                    if var latest = draftStore.draft(for: currentID), latest.matches(current),
+                       latest.value == saveState.value.expected {
+                        latest.value = latest.baseline
+                        setMetadataDraft(latest, for: currentID)
+                    }
+                    if activeTab === tab, tab.editingTarget(in: paste.origin).photo == current,
+                       editorialPastes[currentID] == nil, draftStore.draft(for: currentID)?.isDirty != true {
+                        editorialPastes[currentID] = paste
+                    } else {
+                        selectionMetadataState.failedPastes[currentID] = paste
+                    }
+                }
                 if readOrder != preferences.metadataReadOrder {
                     draftStore.session(for: currentID).revision = nil
                     ratingVersions[currentID] = nil
@@ -1033,10 +1058,6 @@ extension Workspace {
                 if result.isSuccessful {
                     if let paste {
                         rememberMetadataPaste(paste.clipboard, edits: edits)
-                        if editorialPastes[currentID] === paste {
-                            editorialPastes[currentID] = nil
-                            moveToDestination()
-                        }
                     }
                     marksStore.setConflict(nil, for: currentID)
                 } else if let prepError = result.preparationError {
@@ -1060,7 +1081,7 @@ extension Workspace {
                 recorder: history.recorder, aheadOfBarrier: aheadOfBarrier, hooks: workerHooks
             )
         }
-        if paste == nil { moveToDestination() }
+        moveToDestination()
     }
 
     private func displayInspectorWrite(
@@ -1074,7 +1095,7 @@ extension Workspace {
         let result = write.snapshot
         paste?.capture = latestCapture
         paste?.expectedSidecarVersion = result.version
-        let latest = paste == nil ? draftStore.draft(for: id) : nil
+        let latest = draftStore.draft(for: id)
         let pending = latest.map { InspectorEdits(from: expected, to: $0.value) } ?? [:]
         let entry = marksStore.entry(for: id)
         var displayedExpected = expected
@@ -1145,7 +1166,7 @@ extension Workspace {
         }
         // Re-check current draft, capture identity, generation, and read order AFTER awaiting disk readback.
         let currentCapture = tabs.lazy.compactMap { $0.byID[id] }.first ?? latestCapture
-        let latest = paste == nil ? draftStore.draft(for: id) : nil
+        let latest = draftStore.draft(for: id)
         let pending = latest.map { InspectorEdits(from: expected, to: $0.value) } ?? [:]
         let conflictSnapshot = resolved.map {
             MetadataConflictSnapshot.comparing(review: $0, proposed: expected, editedFields: target.patch.writtenTemplateFields)

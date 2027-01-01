@@ -51,7 +51,7 @@ extension Workspace {
             }) {
                 return "Save the metadata drafts in this folder first."
             }
-            if pendingMetadataEdit(excludingSaves: stage == .accepting, matching: overlaps) != nil ||
+            if pendingMetadataEdit(stage == .accepting ? .drafts : .all, matching: overlaps) != nil ||
                 (stage == .current && reservedMetadataPhotoIDs.contains(where: overlaps)) {
                 return "Resolve unfinished metadata edits in this folder first."
             }

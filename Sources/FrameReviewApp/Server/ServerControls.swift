@@ -4,14 +4,15 @@ import SwiftUI
 /// Commands belong to the remote folder, never to a second grid toolbar.
 struct ServerFolderActions: View {
     @Bindable var server: ServerReview
+    let mode: ReviewMode
 
     var body: some View {
         Divider()
-        let download = server.downloadAction
-        Button(ShortcutCommand.downloadTitle, systemImage: ShortcutCommand.downloadSymbol, action: download.perform)
+        let download = server.downloadAction(in: mode)
+        Button(download.title ?? "Download", systemImage: ShortcutCommand.downloadSymbol, action: download.perform)
             .disabled(!download.isEnabled)
             .accessibilityIdentifier("slug-download")
-        let copy = server.copyAction(in: .grid)
+        let copy = server.copyAction(in: mode)
         Button(ShortcutCommand.copyOnServer.title, systemImage: "server.rack", action: copy.perform)
             .disabled(!copy.isEnabled)
             .accessibilityIdentifier("slug-copy-on-server")
@@ -48,6 +49,9 @@ struct ServerUnfinishedEdits: View {
                     ForEach(server.unfinishedEdits) { edit in
                         Text(verbatim: edit.name).fontWeight(.medium)
                         Text(edit.text).textSelection(.enabled)
+                        if server.canReview(edit) {
+                            Button("Review Changes") { server.reviewUnfinishedEdit(edit) }
+                        }
                         Button("Discard Draft for \(edit.name)") { server.discardUnfinishedEdit(edit.id) }
                     }
                 }

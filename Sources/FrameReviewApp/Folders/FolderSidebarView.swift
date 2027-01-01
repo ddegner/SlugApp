@@ -389,7 +389,7 @@ struct FolderSidebarView: View {
                 ServerFolderEditMenu(server: server, source: row.path, window: window)
             }
             if let server, server.currentRow == row || row.isRoot {
-                ServerFolderActions(server: server)
+                ServerFolderActions(server: server, mode: workspace.reviewMode(for: window))
             } else if row.isRoot, let connection {
                 Button("Disconnect") { workspace.disconnectServer(connection) }.disabled(connection.busy)
             }
