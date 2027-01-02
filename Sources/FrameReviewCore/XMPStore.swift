@@ -411,18 +411,21 @@ public actor XMPStore {
         let contents = try reviewSidecarContents(for: sources)
         let (packet, snapshot, sidecarWriteError) = try parseReviewPacket(contents, version: metadataReaderVersion)
         var values: XMPMetadata
+        let hasUnreadableJPEGIPTC: Bool
         let marks: ReviewMarks
         // A damaged property still owns its field. Other fields inherit
         // through the same layers as a fully readable sidecar.
         if sources.needsOrderedRead(readOrder) {
-            values = try Self.readOrderedValues(from: sources, sidecar: packet, snapshot: snapshot,
-                                                order: readOrder, version: metadataReaderVersion)
+            (values, hasUnreadableJPEGIPTC) = try Self.readOrderedValues(
+                from: sources, sidecar: packet, snapshot: snapshot, order: readOrder, version: metadataReaderVersion
+            )
             marks = try resolveReviewMarks(from: sources, sidecar: packet, readsLabel: true, readsTag: true,
                                            order: readOrder, metadataReaderVersion: metadataReaderVersion,
                                            allowsPartialSidecar: sidecarWriteError != nil)
         } else {
             let embedded = try Self.readEmbeddedReviewProjection(sources.primary, metadataReaderVersion: metadataReaderVersion)
             values = packet.overlay(snapshot, on: embedded.values)
+            hasUnreadableJPEGIPTC = embedded.jpeg?.header.hasUnreadableLegacyMetadata == true
             marks = try resolveReviewMarks(from: sources, sidecar: packet, readsLabel: true, readsTag: true,
                                            order: readOrder,
                                            primaryTIFFPacket: embedded.tiffPacket, primaryNativeImage: embedded.nativeImage,
@@ -440,7 +443,8 @@ public actor XMPStore {
         }
         return XMPReviewMetadata(
             snapshot: snapshot, values: values, marks: marks.result,
-            sidecarWriteError: sidecarWriteError, blockedSidecarRevision: blockedSidecarRevision
+            sidecarWriteError: sidecarWriteError, blockedSidecarRevision: blockedSidecarRevision,
+            hasUnreadableJPEGIPTC: hasUnreadableJPEGIPTC
         )
     }
 
@@ -495,7 +499,7 @@ public actor XMPStore {
             return (values, contents.version, nil, snapshot)
         }
         if capture.isPair {
-            let values = try Self.readOrderedValues(from: sources, sidecar: packet, snapshot: snapshot, order: readOrder)
+            let values = try Self.readOrderedValues(from: sources, sidecar: packet, snapshot: snapshot, order: readOrder).values
             return (values, snapshot.version, sidecarWriteError, snapshot)
         }
         let embedded = try readEmbedded(sources.primary)
@@ -603,8 +607,9 @@ public actor XMPStore {
     private static func readOrderedValues(
         from sources: ReviewMetadataSources, sidecar: XMPPacket, snapshot: XMPSnapshot,
         order: MetadataReadOrder, inheriting patch: XMPPatch? = nil, version: ImageMetadataReaderVersion = .current
-    ) throws -> XMPMetadata {
+    ) throws -> (values: XMPMetadata, hasUnreadableJPEGIPTC: Bool) {
         var layers: [(XMPPacket, XMPSnapshot)] = []
+        var hasUnreadableJPEGIPTC = false
         var caption = patch?.captionPlacement != nil
         var keywords = false
         if case .append? = patch?.keywords { keywords = true }
@@ -622,7 +627,9 @@ public actor XMPStore {
                                                   creatorIdentityAppend: nil, supplementalCategoryPositions: positions,
                                                   protectedAppends: appends)
                     : nil
-                (packet, layer) = try readEmbeddedSource(image, inheriting: inheritance, version: version)
+                let embedded = try readEmbeddedSource(image, inheriting: inheritance, version: version, forReview: patch == nil)
+                (packet, layer) = (embedded.packet, embedded.snapshot)
+                hasUnreadableJPEGIPTC = hasUnreadableJPEGIPTC || embedded.hasUnreadableJPEGIPTC
             }
             if caption && (packet.owns(.caption) || layer.metadata.caption != nil) { caption = false }
             if keywords && layer.hasExplicitKeywords { keywords = false }
@@ -632,7 +639,7 @@ public actor XMPStore {
             appends = appends.filter { !packet.ownsEditorialField($0.key) && layer.metadata.iptc[$0.key] == nil }
             layers.append((packet, layer))
         }
-        return MetadataRules.orderedValues(layers)
+        return (MetadataRules.orderedValues(layers), hasUnreadableJPEGIPTC)
     }
 
     /// A malformed stored packet must not turn into an empty, inheritable layer.
@@ -666,10 +673,16 @@ public actor XMPStore {
     }
 
     private static func readEmbeddedSource(
-        _ image: URL, inheriting: EmbeddedTemplateInheritance? = nil, version: ImageMetadataReaderVersion = .current
-    ) throws -> (packet: XMPPacket, snapshot: XMPSnapshot) {
-        let embedded = try readEmbeddedReviewProjection(image, metadataReaderVersion: version, inheriting: inheriting)
+        _ image: URL, inheriting: EmbeddedTemplateInheritance? = nil, version: ImageMetadataReaderVersion = .current,
+        forReview: Bool = false
+    ) throws -> (packet: XMPPacket, snapshot: XMPSnapshot, hasUnreadableJPEGIPTC: Bool) {
+        let embedded = try readEmbeddedReviewProjection(image, metadataReaderVersion: version, inheriting: inheriting,
+                                                        recoversJPEGIPTC: forReview)
         var packet = try reviewPacket(image, allowingOpaqueCompanion: inheriting == nil) {
+            if let jpeg = embedded.jpeg {
+                if jpeg.header.packet != nil, jpeg.packet == nil { throw XMPStoreError.unsupportedJPEG }
+                return jpeg.packet
+            }
             if inheriting == nil, JPEGXMPLayout.hasJPEGExtension(image) {
                 return try readStoredJPEGEditorial(image, version: version, forReview: true).packet
             }
@@ -685,7 +698,7 @@ public actor XMPStore {
             metadata: values, version: .missing,
             hasExplicitKeywords: packet?.owns(.keywords) == true || !values.keywords.isEmpty,
             hasExplicitLabel: packet?.owns(.label) == true || values.label != nil
-        ))
+        ), embedded.jpeg?.header.hasUnreadableLegacyMetadata == true)
     }
 
     private func reviewSidecarContents(for sources: ReviewMetadataSources) throws -> MetadataFileContents {
@@ -956,21 +969,23 @@ public actor XMPStore {
 
     private static func readJPEGEditorialHeader(
         _ image: URL, version: ImageMetadataReaderVersion = .current,
-        preservesSupplementalCategoryPositions: Bool = false, requiresUnambiguousMetadata: Bool = false
+        preservesSupplementalCategoryPositions: Bool = false, requiresUnambiguousMetadata: Bool = false, forReview: Bool = false
     ) throws -> JPEGXMPLayout.HeaderMetadata? {
         try JPEGXMPLayout.readHeaderMetadata(
             image, version: version.jpegHeaders, includesAllLegacyFields: version.readsAllLegacyJPEGFields,
             usesAuthoritativeLegacyFields: version.usesAuthoritativeJPEGFields,
             preservesSupplementalCategoryPositions: preservesSupplementalCategoryPositions,
-            requiresUnambiguousMetadata: requiresUnambiguousMetadata
+            requiresUnambiguousMetadata: requiresUnambiguousMetadata, forReview: forReview
         )
     }
 
     private static func readStoredJPEGEditorial(
-        _ image: URL, version: ImageMetadataReaderVersion = .current, forReview: Bool = false
+        _ image: URL, version: ImageMetadataReaderVersion = .current, forReview: Bool = false,
+        readsPaddedIPTC: Bool = false
     ) throws -> (header: JPEGXMPLayout.HeaderMetadata, packet: XMPPacket?) {
         guard let header = try readJPEGEditorialHeader(
-            image, version: version, preservesSupplementalCategoryPositions: true, requiresUnambiguousMetadata: true
+            image, version: version, preservesSupplementalCategoryPositions: true, requiresUnambiguousMetadata: true,
+            forReview: readsPaddedIPTC && version == .current
         ), !header.hasUnreadableLegacyMetadata, header.legacyUnreadableDatasets.isEmpty else {
             throw XMPStoreError.unsupportedJPEG
         }
@@ -1042,7 +1057,7 @@ public actor XMPStore {
         if JPEGXMPLayout.hasJPEGExtension(image) {
             nativeImage = NativeReviewImage(image)
             guard nativeImage.source != nil else { throw XMPStoreError.invalidLocation }
-            let stored = try readStoredJPEGEditorial(image, forReview: true)
+            let stored = try readStoredJPEGEditorial(image, forReview: true, readsPaddedIPTC: true)
             jpeg = stored
             values = try readAuthoritativeJPEGValues(
                 stored.header, packet: stored.packet, nativeImage: nativeImage, metadataReaderVersion: .current, inheriting: nil
@@ -1100,15 +1115,37 @@ public actor XMPStore {
 
     private static func readEmbeddedReviewProjection(
         _ image: URL, requiresReadableMetadata: Bool = false, metadataReaderVersion: ImageMetadataReaderVersion = .current,
-        inheriting: EmbeddedTemplateInheritance? = nil
-    ) throws -> (values: XMPMetadata, tiffPacket: XMPPacket?, nativeImage: NativeReviewImage) {
+        inheriting: EmbeddedTemplateInheritance? = nil, recoversJPEGIPTC: Bool = true
+    ) throws -> (values: XMPMetadata, tiffPacket: XMPPacket?, nativeImage: NativeReviewImage,
+                 jpeg: (header: JPEGXMPLayout.HeaderMetadata, packet: XMPPacket?)?) {
         try Task.checkCancellation()
         let nativeImage = NativeReviewImage(image)
+        if recoversJPEGIPTC, !requiresReadableMetadata, inheriting == nil,
+           metadataReaderVersion == .current, JPEGXMPLayout.hasJPEGExtension(image) {
+            let header: JPEGXMPLayout.HeaderMetadata?
+            do {
+                header = try readJPEGEditorialHeader(image, forReview: true)
+            } catch XMPStoreError.ambiguousJPEGXMP {
+                throw XMPStoreError.ambiguousJPEGXMP
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                header = nil
+            }
+            if let header {
+                let packet = try readJPEGReviewPacket(header.packet, version: metadataReaderVersion)
+                let values = try readAuthoritativeJPEGValues(
+                    header, packet: packet, nativeImage: nativeImage, metadataReaderVersion: metadataReaderVersion,
+                    inheriting: nil, physicallyStoredOnly: header.hasUnreadableLegacyMetadata
+                )
+                return (values, nil, nativeImage, (header, packet))
+            }
+        }
         if let stored = TIFFCaptureMetadata.readStoredRAWEditorial(from: image) {
             let result = try readStoredRAWEditorial(stored, version: metadataReaderVersion,
                                                     requiresReadablePacket: requiresReadableMetadata || inheriting?.requiresReadablePacket == true,
                                                     inheriting: inheriting)
-            return (result.values, result.packet, nativeImage)
+            return (result.values, result.packet, nativeImage, nil)
         }
         let fileExtension = image.pathExtension.lowercased()
         let usesStoredLabels = usesStoredTIFFReviewLabels(fileExtension)
@@ -1142,7 +1179,7 @@ public actor XMPStore {
         }
         if let storedTIFFDate { result.iptc[.dateCreated] = storedTIFFDate.value }
         try Task.checkCancellation()
-        return (result, storedTIFFPacket, nativeImage)
+        return (result, storedTIFFPacket, nativeImage, nil)
     }
 
     private static func readEmbeddedIfAvailable(
@@ -1312,14 +1349,7 @@ public actor XMPStore {
         if requiresReadablePacket || inheriting != nil {
             packet = try? standardJPEGPacket(jpegHeader?.packet, metadataReaderVersion: metadataReaderVersion)
         } else {
-            do {
-                packet = try XMPPacket.jpegReviewPacket(jpegHeader?.packet, metadataReaderVersion: metadataReaderVersion)
-            } catch let error as XMPStoreError
-                where error == .ambiguousNamedJPEGXMPSubject || error == .invalidNamedJPEGXMPSubject {
-                throw error
-            } catch {
-                packet = nil
-            }
+            packet = try readJPEGReviewPacket(jpegHeader?.packet, version: metadataReaderVersion)
         }
         if metadataReaderVersion.usesAuthoritativeJPEGFields, let jpegHeader {
             return try readAuthoritativeJPEGValues(jpegHeader, packet: packet, nativeImage: native,
@@ -1474,6 +1504,17 @@ public actor XMPStore {
             return strings.first.flatMap { IPTCLegacyDate.xmpValue(date: $0, time: time) }.map(IPTCValue.text)
         default:
             return (strings.first ?? (value as? NSNumber)?.stringValue).map(IPTCValue.text)
+        }
+    }
+
+    private static func readJPEGReviewPacket(_ bytes: Data?, version: ImageMetadataReaderVersion) throws -> XMPPacket? {
+        do {
+            return try XMPPacket.jpegReviewPacket(bytes, metadataReaderVersion: version)
+        } catch let error as XMPStoreError
+            where error == .ambiguousNamedJPEGXMPSubject || error == .invalidNamedJPEGXMPSubject {
+            throw error
+        } catch {
+            return nil
         }
     }
 
@@ -1692,7 +1733,7 @@ public actor XMPStore {
         let base: XMPMetadata?
         if let (sources, order) = ordered, sources.needsOrderedRead(order), !isSourceIndependentSidecarPatch(patch) {
             base = try readOrderedValues(from: sources, sidecar: packet, snapshot: packet.snapshot(version: .missing),
-                                         order: order, inheriting: patch, version: metadataReaderVersion)
+                                         order: order, inheriting: patch, version: metadataReaderVersion).values
         } else {
             base = nil
         }
@@ -1892,7 +1933,7 @@ public actor XMPStore {
         try destinations.validate()
         let targets = destinations.images.filter { $0.kind == .raw }
         let rawSources = ReviewMetadataSources(sidecar: capture.reviewSidecar, primary: capture.primary.url, pairedRaster: nil)
-        let (rawPacket, raw) = try Self.readEmbeddedSource(capture.primary.url)
+        let (rawPacket, raw, _) = try Self.readEmbeddedSource(capture.primary.url)
         let rawMarks = try resolveReviewMarks(from: rawSources, sidecar: nil, readsLabel: true, primaryTIFFPacket: rawPacket)
         var rawValues = raw.metadata
         rawMarks.apply(to: &rawValues)

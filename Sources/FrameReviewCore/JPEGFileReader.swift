@@ -21,14 +21,14 @@ extension JPEGXMPLayout {
     static func readHeaderMetadata(
         _ url: URL, version: HeaderVersion = .bounded, includesAllLegacyFields: Bool = false,
         usesAuthoritativeLegacyFields: Bool = false, preservesSupplementalCategoryPositions: Bool = false,
-        requiresUnambiguousMetadata: Bool = false
+        requiresUnambiguousMetadata: Bool = false, forReview: Bool = false
     ) throws -> HeaderMetadata? {
         guard hasJPEGExtension(url) else { return nil }
         return try CaptureMetadataFile.withFile(url) { file in
             try readHeaderMetadata(file, version: version, includesAllLegacyFields: includesAllLegacyFields,
                                    usesAuthoritativeLegacyFields: usesAuthoritativeLegacyFields,
                                    preservesSupplementalCategoryPositions: preservesSupplementalCategoryPositions,
-                                   requiresUnambiguousMetadata: requiresUnambiguousMetadata)
+                                   requiresUnambiguousMetadata: requiresUnambiguousMetadata, forReview: forReview)
         }
     }
 }

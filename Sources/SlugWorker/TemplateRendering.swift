@@ -52,17 +52,17 @@ extension Directory {
                 let boxes = try reader.boxes(in: 0..<reader.length)
                 result.apply(try XMPPacket(HEIFCaptureMetadata.editorialPacket(in: reader, boxes: boxes)), includesGPS: gps)
             } else {
-                let stored: (XMPPacket, XMPMetadata, [String])?
+                let stored: StoredMetadataHeader?
                 do { stored = try header(item, importing: true) }
                 catch {
                     result.locationReadable = false
                     stored = try header(item)
                 }
-                guard let (packet, legacy, _) = stored else { throw XMPStoreError.invalidPacket }
+                guard let stored else { throw XMPStoreError.invalidPacket }
                 for field in GPSMetadata.locationFields {
-                    if case .text(let value)? = legacy.iptc[field] { result.legacyLocation[field] = value }
+                    if case .text(let value)? = stored.legacy.iptc[field] { result.legacyLocation[field] = value }
                 }
-                result.apply(packet, includesGPS: gps)
+                result.apply(stored.packet, includesGPS: gps)
             }
         } catch {
             result.locationReadable = false

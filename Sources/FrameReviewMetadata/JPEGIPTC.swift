@@ -43,6 +43,7 @@ package enum JPEGIPTC {
         package let fields: XMPMetadata
         package var creators: [String] = []
         package var hasPhotoshopXMP = false
+        package var isUnreadable = false
         package var ownedDatasets: Set<UInt8> = []
         package var unreadableDatasets: Set<UInt8> = []
         package var imageIORecordCounts: [UInt8: Int] = [:]
@@ -50,36 +51,53 @@ package enum JPEGIPTC {
 
     package static func metadata(
         in payloads: [Data], includesAllMappedFields: Bool, usesAuthoritativeLegacyFields: Bool = false,
-        preservesSupplementalCategoryPositions: Bool = false
+        preservesSupplementalCategoryPositions: Bool = false, forReview: Bool = false
     ) throws -> Metadata {
         var iim: Data?
         var hasPhotoshopXMP = false
+        var isUnreadable = false
         for (segmentIndex, payload) in payloads.enumerated() {
-            for resource in try readResources(payload, segmentIndex: segmentIndex) {
+            let scan = scanResources(payload, segmentIndex: segmentIndex)
+            if !scan.complete {
+                guard forReview else { throw XMPStoreError.unsupportedJPEG }
+                isUnreadable = true
+            }
+            for resource in scan.resources {
                 if resource.id == xmpResource { hasPhotoshopXMP = true }
                 if resource.id == metadataResource, !resource.value.isEmpty {
-                    guard iim == nil else { throw XMPStoreError.unsupportedJPEG }
-                    iim = payload.subdata(in: resource.value)
+                    if iim != nil {
+                        guard forReview else { throw XMPStoreError.unsupportedJPEG }
+                        isUnreadable = true
+                    } else {
+                        iim = payload.subdata(in: resource.value)
+                    }
                 }
             }
         }
-        guard let iim else { return Metadata(fields: XMPMetadata(), hasPhotoshopXMP: hasPhotoshopXMP) }
-        var parsed = try metadata(inIIM: iim, includesAllMappedFields: includesAllMappedFields,
+        var result = Metadata(fields: XMPMetadata(), hasPhotoshopXMP: hasPhotoshopXMP, isUnreadable: isUnreadable)
+        guard let iim, !isUnreadable else { return result }
+        do {
+            // Some older writers include the alignment byte in the declared IPTC resource length.
+            let padding = forReview && iim.count.isMultiple(of: 2) ? 1 : 0
+            result = try metadata(inIIM: iim, includesAllMappedFields: includesAllMappedFields, trailingZeroPadding: padding,
                                   usesAuthoritativeLegacyFields: usesAuthoritativeLegacyFields,
                                   preservesSupplementalCategoryPositions: preservesSupplementalCategoryPositions)
-        parsed.hasPhotoshopXMP = hasPhotoshopXMP
-        return parsed
+            result.hasPhotoshopXMP = hasPhotoshopXMP
+        } catch where forReview {
+            result.isUnreadable = true
+        }
+        return result
     }
 
     package static func editorialFields(inIIM iim: Data, wordPadding: Bool = false) throws -> [IPTCField: IPTCValue] {
-        try metadata(inIIM: iim, includesAllMappedFields: false, wordPadding: wordPadding).fields.iptc
+        try metadata(inIIM: iim, includesAllMappedFields: false, trailingZeroPadding: wordPadding ? 3 : 0).fields.iptc
     }
 
     package static func metadata(
-        inIIM iim: Data, includesAllMappedFields: Bool, wordPadding: Bool = false,
+        inIIM iim: Data, includesAllMappedFields: Bool, trailingZeroPadding: Int = 0,
         usesAuthoritativeLegacyFields: Bool = false, preservesSupplementalCategoryPositions: Bool = false
     ) throws -> Metadata {
-        let datasets = try readDatasets(iim, wordPadding: wordPadding)
+        let datasets = try readDatasets(iim, trailingZeroPadding: trailingZeroPadding)
         let application = Dictionary(grouping: datasets.filter { $0.record == 2 }, by: \.id)
         let charsets = datasets.filter(\.designatesCharset)
         // Older transfer recipes used exactly one designation. The new reader also accepts identical duplicates.
@@ -300,26 +318,32 @@ package enum JPEGIPTC {
     }
 
     private static func readResources(_ data: Data, segmentIndex: Int) throws -> [Resource] {
-        guard data.starts(with: photoshopIdentifier) else { throw XMPStoreError.unsupportedJPEG }
+        let scan = scanResources(data, segmentIndex: segmentIndex)
+        guard scan.complete else { throw XMPStoreError.unsupportedJPEG }
+        return scan.resources
+    }
+
+    private static func scanResources(_ data: Data, segmentIndex: Int) -> (resources: [Resource], complete: Bool) {
+        guard data.starts(with: photoshopIdentifier) else { return ([], false) }
         var offset = photoshopIdentifier.count
         var resources: [Resource] = []
         while offset < data.count {
             guard data.count - offset >= 12, data[offset...].starts(with: resourceSignature) else {
-                throw XMPStoreError.unsupportedJPEG
+                return (resources, false)
             }
             let id = UInt16(bigEndianValue(data, at: offset + 4, count: 2))
             let nameSize = Int(data[offset + 6]) + 1
             offset += 6 + nameSize + nameSize % 2
-            guard data.count - offset >= 4 else { throw XMPStoreError.unsupportedJPEG }
+            guard data.count - offset >= 4 else { return (resources, false) }
             let lengthOffset = offset
             let length = Int(bigEndianValue(data, at: offset, count: 4))
             offset += 4
-            guard length + length % 2 <= data.count - offset else { throw XMPStoreError.unsupportedJPEG }
+            guard length + length % 2 <= data.count - offset else { return (resources, false) }
             let value = offset..<(offset + length)
             offset = value.upperBound + length % 2
             resources.append(Resource(id: id, segmentIndex: segmentIndex, lengthOffset: lengthOffset, value: value, end: offset))
         }
-        return resources
+        return (resources, true)
     }
 
     private struct Field {
@@ -386,12 +410,12 @@ package enum JPEGIPTC {
         var values: [Data] { (replacement ?? []) + appended.map(\.value) }
     }
 
-    private static func readDatasets(_ data: Data, wordPadding: Bool = false) throws -> [Dataset] {
+    private static func readDatasets(_ data: Data, trailingZeroPadding: Int = 0) throws -> [Dataset] {
         var offset = 0
         var datasets: [Dataset] = []
         while offset < data.count {
             let start = offset
-            if wordPadding, data.count - offset <= 3, data[offset...].allSatisfy({ $0 == 0 }) { break }
+            if data.count - offset <= trailingZeroPadding, data[offset...].allSatisfy({ $0 == 0 }) { break }
             guard data.count - offset >= 5, data[offset] == 0x1c else { throw XMPStoreError.unsupportedJPEG }
             let record = data[offset + 1]
             let id = data[offset + 2]

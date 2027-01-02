@@ -55,6 +55,33 @@ struct JPEGHeaderReadTests {
         #expect(try Data(contentsOf: url) == jpeg)
     }
 
+    @Test(arguments: [true, false])
+    func localJPEGReviewKeepsXMPWhenLegacyIPTCFails(_ validPadding: Bool) async throws {
+        let directory = testTemporaryDirectory.appendingPathComponent("FrameReviewPaddedIPTC-\(UUID())")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let resource = try legacyDateSegment(tail: [validPadding ? 0 : 1])
+        let jpeg = try JPEGTestFixture.inserting([resource, JPEGTestFixture.xmpSegment(packet)], in: baselineJPEG())
+        let url = directory.appendingPathComponent("Legacy.jpg")
+        try jpeg.write(to: url)
+        let image = try #require(PhotoFile(url: url, kind: .raster))
+        let capture = PhotoCapture(id: url.path, files: [image], directory: directory,
+                                   storageStem: "Legacy", hasAmbiguousCompanions: false)
+        let store = XMPStore()
+        let editorialDate: IPTCValue? = validPadding ? .text("2001-02-03") : nil
+        for order in [MetadataReadOrder.default, .jpegSidecarRAW] {
+            let review = try await store.readReviewMetadata(for: capture, readOrder: order)
+            #expect(review.values.headline == "Original")
+            #expect(review.values.iptc[.dateCreated] == editorialDate)
+            #expect(review.hasUnreadableJPEGIPTC == !validPadding)
+            #expect(review.sidecarWriteError == nil)
+        }
+        let selection = try await store.readSelectionEditorialMetadata(for: capture)
+        #expect(selection.values.headline == "Original")
+        #expect(selection.values.iptc[.dateCreated] == editorialDate)
+        #expect(try Data(contentsOf: url) == jpeg)
+    }
+
     @Test func readsAndRewritesAnEightBitExtendedSequentialJPEG() throws {
         try withDirectory { directory in
             let source = try JPEGTestFixture.inserting([exifSegment(), JPEGTestFixture.xmpSegment(packet)], in: baselineJPEG())
@@ -195,10 +222,11 @@ struct JPEGHeaderReadTests {
         return try JPEGTestFixture.segment(0xE1, payload: Data("Exif\0\0".utf8) + tiff)
     }
 
-    private func legacyDateSegment() throws -> Data {
-        let iim = Data([0x1C, 2, 55, 0, 8]) + Data("20010203".utf8)
+    private func legacyDateSegment(tail: [UInt8] = []) throws -> Data {
+        let iim = Data([0x1C, 2, 55, 0, 8]) + Data("20010203".utf8) + Data(tail)
         let resourceHeader = Data("8BIM".utf8) + Data([0x04, 0x04, 0, 0, 0, 0, 0, UInt8(iim.count)])
-        let photoshop = Data("Photoshop 3.0\0".utf8) + resourceHeader + iim + Data([0])
+        let padding = Data(repeating: 0, count: iim.count % 2)
+        let photoshop = Data("Photoshop 3.0\0".utf8) + resourceHeader + iim + padding
         return try JPEGTestFixture.segment(0xED, payload: photoshop)
     }
 

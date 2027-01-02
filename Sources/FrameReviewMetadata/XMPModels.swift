@@ -565,6 +565,7 @@ public struct XMPReviewMetadata: Sendable {
     public var portableLabel: String? { marks.label }
     public let sidecarWriteError: XMPStoreError?
     public let blockedSidecarRevision: String?
+    public let hasUnreadableJPEGIPTC: Bool
 
     public var tagged: Bool? { marks.tagged }
 
@@ -573,13 +574,15 @@ public struct XMPReviewMetadata: Sendable {
         values: XMPMetadata,
         marks: XMPReviewMarks,
         sidecarWriteError: XMPStoreError?,
-        blockedSidecarRevision: String?
+        blockedSidecarRevision: String?,
+        hasUnreadableJPEGIPTC: Bool = false
     ) {
         self.snapshot = snapshot
         self.values = values
         self.marks = marks
         self.sidecarWriteError = sidecarWriteError
         self.blockedSidecarRevision = blockedSidecarRevision
+        self.hasUnreadableJPEGIPTC = hasUnreadableJPEGIPTC
     }
 }
 

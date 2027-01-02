@@ -198,6 +198,84 @@ final class SlugWorkerTests: XCTestCase {
         }
     }
 
+    func testJPEGReviewKeepsXMPWhenLegacyIPTCFails() throws {
+        let xmp = Data("""
+            <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"
+                     xmlns:x="http://ns.adobe.com/xap/1.0/" xmlns:p="http://ns.adobe.com/photoshop/1.0/">
+              <rdf:Description rdf:about="" x:Rating="4" p:Credit="XMP credit"/>
+            </rdf:RDF>
+            """.utf8)
+        let date = Data([0x1C, 2, 55, 0, 8]) + Data("20010203".utf8)
+        let credit = Data([0x1C, 2, 110, 0, 11]) + Data("Legacy desk".utf8)
+        let records = date + credit
+
+        func resource(_ id: UInt16, _ bytes: Data) -> Data {
+            var length = UInt32(bytes.count).bigEndian
+            let size = withUnsafeBytes(of: &length) { Data($0) }
+            let signature = Data("8BIM".utf8) + Data([UInt8(id >> 8), UInt8(truncatingIfNeeded: id), 0, 0])
+            return signature + size + bytes + Data(repeating: 0, count: bytes.count % 2)
+        }
+
+        func image(_ resources: Data) -> Data {
+            let payload = Data(JPEGIPTC.photoshopIdentifier) + resources
+            let length = UInt16(payload.count + 2)
+            let marker = Data([0xFF, 0xED, UInt8(length >> 8), UInt8(truncatingIfNeeded: length)])
+            let standard = jpegWithXMP(xmp)
+            return Data(standard.prefix(2)) + marker + payload + standard.dropFirst(2)
+        }
+
+        let padded = resource(0x0404, records + Data([0]))
+        let good = image(padded)
+        let damaged = [
+            "Nonzero.jpg": image(resource(0x0404, records + Data([1]))),
+            "TooMuchPadding.jpg": image(resource(0x0404, records + Data([0, 0, 0]))),
+            "Truncated.jpg": image(resource(0x0404, records + Data([0x1C, 2, 105, 0, 3, 0]))),
+            "BrokenResource.jpg": image(padded + Data([1, 2, 3])),
+        ]
+        let competing = image(padded + resource(0x0424, seed) + Data([1, 2, 3]))
+        try fixture { folder, _, worker in
+            let inputs = damaged.merging(["Padded.jpg": good, "Competing.jpg": competing]) { _, other in other }
+            for (name, bytes) in inputs { try bytes.write(to: folder.appendingPathComponent(name)) }
+            let photos = try listing(worker).photos
+            let ids = photos.map(\.id)
+            guard case .previews(let images) = try worker.execute(.previews(ids: ids, size: 384)),
+                  case .fields(let fields) = try worker.execute(.fields(ids: ids, order: order)),
+                  case .fields(let marks) = try worker.execute(.marks(ids: ids, order: order)),
+                  case .ok = try worker.execute(.ping) else {
+                return XCTFail("Expected previews and metadata from one healthy session")
+            }
+            XCTAssertEqual(Set(images.keys), Set(ids))
+            for photo in photos {
+                let values = try XCTUnwrap(fields[photo.id])
+                let readMarks = try XCTUnwrap(marks[photo.id])
+                if photo.name == "Competing.jpg" {
+                    XCTAssertNotNil(values.problem)
+                    XCTAssertNil(values.values.credit)
+                    XCTAssertTrue(readMarks.unreadable?.contains(.rating) == true)
+                } else {
+                    XCTAssertEqual(values.values.credit, "XMP credit")
+                    XCTAssertEqual(readMarks.values.rating, 4)
+                    XCTAssertFalse(readMarks.unreadable?.contains(.rating) == true)
+                    if photo.name == "Padded.jpg" {
+                        XCTAssertNil(values.problem)
+                        XCTAssertEqual(values.values.iptc[.dateCreated], .text("2001-02-03"))
+                    } else {
+                        XCTAssertEqual(values.problem, "Could not read legacy IPTC in \(photo.name).")
+                        XCTAssertNil(values.values.iptc[.dateCreated])
+                    }
+                }
+                XCTAssertEqual(try Data(contentsOf: folder.appendingPathComponent(photo.name)), inputs[photo.name])
+            }
+            let paddedPhoto = try FileHandle(forReadingFrom: folder.appendingPathComponent("Padded.jpg"))
+            defer { try? paddedPhoto.close() }
+            let input = HeaderInput(file: paddedPhoto, length: UInt64(good.count))
+            XCTAssertThrowsError(try JPEGXMPLayout.readHeaderMetadata(
+                input, includesAllLegacyFields: true, preservesSupplementalCategoryPositions: true,
+                requiresUnambiguousMetadata: true
+            ))
+        }
+    }
+
     func testSharedXMPNamespacesInTIFFRAWAndSidecarReview() throws {
         let packet = Data("""
             <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"

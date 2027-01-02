@@ -163,7 +163,7 @@ struct TIFFCaptureMetadata: Equatable {
                 let direct = try TIFFEditorial.editorialField(.iptc, root: root, order: header.order, read: read).map { field in
                     let wordEncoded = field.type == 4
                     return try JPEGIPTC.metadata(inIIM: restoringIIMByteOrder(field.data, wordEncoded: wordEncoded),
-                        includesAllMappedFields: true, wordPadding: wordEncoded, usesAuthoritativeLegacyFields: true,
+                        includesAllMappedFields: true, trailingZeroPadding: wordEncoded ? 3 : 0, usesAuthoritativeLegacyFields: true,
                         preservesSupplementalCategoryPositions: true)
                 }
                 let resources = try TIFFEditorial.editorialField(.photoshop, root: root, order: header.order, read: read).map { field in

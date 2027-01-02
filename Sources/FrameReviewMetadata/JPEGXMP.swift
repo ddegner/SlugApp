@@ -109,27 +109,34 @@ package struct JPEGXMPLayout {
     package static func readHeaderMetadata(
         _ file: any RandomAccessByteSource, version: HeaderVersion = .bounded, includesAllLegacyFields: Bool = false,
         usesAuthoritativeLegacyFields: Bool = false, preservesSupplementalCategoryPositions: Bool = false,
-        requiresUnambiguousMetadata: Bool = false
+        requiresUnambiguousMetadata: Bool = false, forReview: Bool = false
     ) throws -> HeaderMetadata? {
         guard let header = try readHeader(file, purpose: .xmpAndIPTC, version: version) else { return nil }
-        let legacy = header.ambiguousIPTC ? nil
+        let legacy = header.ambiguousIPTC && !forReview ? nil
             : try? JPEGIPTC.metadata(in: header.photoshop, includesAllMappedFields: includesAllLegacyFields,
                                      usesAuthoritativeLegacyFields: usesAuthoritativeLegacyFields,
-                                     preservesSupplementalCategoryPositions: preservesSupplementalCategoryPositions)
-        if preservesSupplementalCategoryPositions, legacy == nil || legacy?.hasPhotoshopXMP == true {
-            throw XMPStoreError.unsupportedJPEG
+                                     preservesSupplementalCategoryPositions: preservesSupplementalCategoryPositions,
+                                     forReview: forReview)
+        if forReview {
+            if legacy?.hasPhotoshopXMP == true { throw XMPStoreError.ambiguousJPEGXMP }
+        } else {
+            if preservesSupplementalCategoryPositions, legacy == nil || legacy?.hasPhotoshopXMP == true {
+                throw XMPStoreError.unsupportedJPEG
+            }
+            if requiresUnambiguousMetadata {
+                guard !header.ambiguousIPTC else { throw XMPStoreError.unsupportedJPEG }
+                let hasAlternateXMP = try legacy?.hasPhotoshopXMP ?? JPEGIPTC.containsPhotoshopXMP(in: header.photoshop)
+                if hasAlternateXMP { throw XMPStoreError.unsupportedJPEG }
+            }
         }
-        if requiresUnambiguousMetadata {
-            guard !header.ambiguousIPTC else { throw XMPStoreError.unsupportedJPEG }
-            let hasAlternateXMP = try legacy?.hasPhotoshopXMP ?? JPEGIPTC.containsPhotoshopXMP(in: header.photoshop)
-            if hasAlternateXMP { throw XMPStoreError.unsupportedJPEG }
-        }
-        return HeaderMetadata(packet: header.packet, legacy: legacy?.fields ?? XMPMetadata(),
-                              legacyCreators: legacy?.creators ?? [], hasPhotoshopXMP: legacy?.hasPhotoshopXMP ?? false,
-                              hasUnreadableLegacyMetadata: legacy == nil,
-                              legacyOwnedDatasets: legacy?.ownedDatasets ?? [],
-                              legacyUnreadableDatasets: legacy?.unreadableDatasets ?? [],
-                              legacyImageIORecordCounts: legacy?.imageIORecordCounts ?? [:])
+        let unreadableIPTC = header.ambiguousIPTC || legacy == nil || legacy?.isUnreadable == true
+        let readable = unreadableIPTC ? nil : legacy
+        return HeaderMetadata(packet: header.packet, legacy: readable?.fields ?? XMPMetadata(),
+                              legacyCreators: readable?.creators ?? [], hasPhotoshopXMP: legacy?.hasPhotoshopXMP ?? false,
+                              hasUnreadableLegacyMetadata: unreadableIPTC,
+                              legacyOwnedDatasets: readable?.ownedDatasets ?? [],
+                              legacyUnreadableDatasets: readable?.unreadableDatasets ?? [],
+                              legacyImageIORecordCounts: readable?.imageIORecordCounts ?? [:])
     }
 
     package enum HeaderPurpose { case xmp, xmpAndIPTC, exif, cameraPreview }
@@ -248,7 +255,7 @@ package struct JPEGXMPLayout {
                     guard header.mpf == nil else { return nil }
                     header.mpf = payload
                 }
-            case 0xed where purpose == .xmpAndIPTC && !header.ambiguousIPTC:
+            case 0xed where purpose == .xmpAndIPTC && photoshopBytes <= headerLimit:
                 let signature = JPEGIPTC.photoshopIdentifier
                 if payload.count >= signature.count,
                    try reader.read(at: payload.lowerBound, count: signature.count)?.elementsEqual(signature) == true {
@@ -261,7 +268,6 @@ package struct JPEGXMPLayout {
                     }
                 } else if !payload.isEmpty, try reader.byte(at: payload.lowerBound) == 0x1c {
                     header.ambiguousIPTC = true
-                    header.photoshop.removeAll()
                 }
             case 0xc0...0xc3, 0xc9:
                 guard !seenFrame, payload.count >= 6,

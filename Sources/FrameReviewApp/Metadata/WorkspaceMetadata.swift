@@ -380,7 +380,11 @@ extension Workspace {
                 guard draftStore.draft(for: id)?.isDirty != true else { return }
                 draftStore.setDraft(MetadataDraft(capture: capture, snapshot: snapshot, baseline: values, value: values), for: id)
                 draftStore.session(for: id).revision = MetadataDraftRevision(verified: version)
-                marksStore.removeError(for: id)
+                if review.hasUnreadableJPEGIPTC {
+                    marksStore.setError("Could not read legacy IPTC in this JPEG.", for: id)
+                } else {
+                    marksStore.removeError(for: id)
+                }
                 if let tab = activeTab, publishReviewMarks(review.marks, for: id, version: version, in: tab) {
                     updateAfterMark(in: tab, refresh: true, advance: nil)
                 }

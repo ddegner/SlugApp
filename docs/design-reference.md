@@ -335,7 +335,7 @@ Sidecar and Developed are on by default. Embed in standalone JPEGs up to 128 MiB
 
 Read embedded Sony XMP even when another editor has moved it. An empty slot has no packet. Malformed metadata stays unreadable. A readable photo can receive a sidecar tag even when direct RAW embedding is unsupported. Recognize a single DJI camera subject in an embedded DNG. Preserve the vendor data in a sidecar edit. Block ambiguous subjects and unsupported embedding.
 
-In JPEG Review, read metadata stored across several descriptions of one clearly identified photograph, including older Adobe XMP with an unprefixed image identifier. Keep auxiliary descriptions with their own subject. If the image subject is ambiguous, report unreadable metadata for that JPEG and keep the folder usable. Preserve the JPEG while browsing. Embedded edits still require a qualified layout.
+In JPEG Review, read metadata stored across several descriptions of one clearly identified photograph, including older Adobe XMP with an unprefixed image identifier. Keep auxiliary descriptions with their own subject. If the image subject is ambiguous, report unreadable metadata for that JPEG and keep the folder usable. Accept a single zero byte that aligns a complete legacy IPTC resource. If the IPTC cannot be read, show independently readable XMP and identify the IPTC problem on that photo. Preserve the JPEG while browsing. Embedded edits still require a qualified layout.
 
 ### Protect the archive
 

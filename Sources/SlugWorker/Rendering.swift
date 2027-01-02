@@ -21,6 +21,13 @@ struct HeaderInput: RandomAccessByteSource {
     }
 }
 
+struct StoredMetadataHeader {
+    let packet: XMPPacket
+    let legacy: XMPMetadata
+    let creators: [String]
+    let hasUnreadableIPTC: Bool
+}
+
 extension DirectoryReading {
     func camera(_ photo: RemotePhoto, preferJPEG: Bool) throws -> RemoteCameraFacts {
         guard let primary = photo.files.first else { throw XMPStoreError.sourceChanged }
@@ -33,7 +40,7 @@ extension DirectoryReading {
         return facts
     }
 
-    func header(_ item: RemoteFile, importing: Bool = false) throws -> (XMPPacket, XMPMetadata, [String])? {
+    func header(_ item: RemoteFile, importing: Bool = false) throws -> StoredMetadataHeader? {
         // A paired JPEG import can write just a sidecar beside a TIFF-based
         // RAW even when the worker has no safe embedding writer for that RAW.
         guard ["arw", "dng", "nef", "tif", "tiff", "cr3"].contains(item.suffix)
@@ -42,6 +49,7 @@ extension DirectoryReading {
         let packet: XMPPacket
         var legacy = XMPMetadata()
         var byline = [String]()
+        var hasUnreadableIPTC = false
         if item.suffix == "cr3" {
             let boxes = try MetadataBoxes.readBoxes(in: 0..<input.length, reading: input.read)
             guard let first = boxes.first, first.type == MetadataBoxes.code("ftyp"),
@@ -62,7 +70,7 @@ extension DirectoryReading {
         } else {
             guard let header = try JPEGXMPLayout.readHeaderMetadata(input, includesAllLegacyFields: true,
                 usesAuthoritativeLegacyFields: true, preservesSupplementalCategoryPositions: true,
-                requiresUnambiguousMetadata: true) else { return nil }
+                requiresUnambiguousMetadata: true, forReview: !importing) else { return nil }
             if importing {
                 guard !header.hasUnreadableLegacyMetadata, header.legacyUnreadableDatasets.isEmpty else {
                     throw XMPStoreError.unsupportedJPEG
@@ -77,9 +85,10 @@ extension DirectoryReading {
             }
             legacy = header.legacy
             byline = header.legacyCreators
+            hasUnreadableIPTC = header.hasUnreadableLegacyMetadata
         }
         guard try info(item.name)?.revision == item.revision else { throw XMPStoreError.sourceChanged }
-        return (packet, legacy, byline)
+        return StoredMetadataHeader(packet: packet, legacy: legacy, creators: byline, hasUnreadableIPTC: hasUnreadableIPTC)
     }
 
     func tinyThumbnail(_ item: RemoteFile) throws -> CameraThumbnail? {
@@ -220,15 +229,20 @@ extension DirectoryReading {
             }
             do {
                 let packet: XMPPacket
-                if replacements[item.name] == nil, let (stored, legacy, byline) = try header(item) {
-                    packet = stored
+                if replacements[item.name] == nil, let stored = try header(item) {
+                    packet = stored.packet
+                    if stored.hasUnreadableIPTC {
+                        guard replacements.isEmpty else { throw XMPStoreError.unsupportedJPEG }
+                        fields.problem = "Could not read legacy IPTC in \(item.name)."
+                    }
+                    let legacy = stored.legacy
                     let fallback = try XMPPacket(nil)
                     let inherited = XMPSnapshot(metadata: legacy, version: .missing,
                                                 hasExplicitKeywords: !legacy.keywords.isEmpty, hasExplicitLabel: legacy.label != nil)
                     layers.insert((fallback, inherited), at: 0)
                     marks.insert(ReviewMarks(rating: legacy.rating.map(XMPPacket.ImageRating.whole),
                                              label: legacy.label), at: 0)
-                    if !byline.isEmpty { fields.creators = byline }
+                    if !stored.creators.isEmpty { fields.creators = stored.creators }
                 } else {
                     let bytes = try replacements[item.name] ?? contents(item, limit: kind == .xmp ? 16 << 20 : 512 << 20)
                     packet = try parsed(item, bytes: bytes).0
@@ -398,12 +412,13 @@ extension Directory {
         guard options.policy.writesSidecar || options.policy.embedsRAW else {
             throw RemoteError(PairedJPEGMetadataImportMode.destinationWarning)
         }
-        guard let (source, legacy, byline) = try header(jpeg, importing: true) else { throw XMPStoreError.unsupportedJPEG }
+        guard let imported = try header(jpeg, importing: true) else { throw XMPStoreError.unsupportedJPEG }
+        let (source, legacy, byline) = (imported.packet, imported.legacy, imported.creators)
         let stored = try source.metadata(normalizesEmptyLabel: false, forEmbedding: true)
         let creators = try (source.editorialCreators() ?? byline).filter { !$0.isEmpty }
         let sidecar = try photo.files.first { $0.kind == .xmp }.map { try contents($0, limit: 16 << 20) }
         let destination = try XMPPacket(sidecar)
-        guard let (rawPacket, _, _) = try header(primary, importing: true) else {
+        guard let rawPacket = try header(primary, importing: true)?.packet else {
             throw RemoteError("Cannot read metadata from the \(MetadataReadOrder.Source.raw.title) file \(primary.name).")
         }
         let raw = try rawPacket.snapshot(version: .missing)

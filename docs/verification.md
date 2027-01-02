@@ -4,6 +4,16 @@
 
 Local signed builds and app tests used Apple silicon with macOS 27.2.1. App tests used generated or public camera fixtures and temporary destinations.
 
+## JPEG IPTC alignment and recovery · 1 January 2027
+
+**Protect the photographs.** JPEG Review accepts a single zero that aligns a complete Photoshop IPTC resource. When the resource or its records are unreadable, Review reports the IPTC problem and shows independently readable XMP. The checks exercise a known competing Photoshop XMP resource, the strict metadata read used for edits, and byte equality after Review. [Review rule](design-reference.md#where-edits-are-saved)
+
+**macOS.** The focused regression run reported 314 tests with eight optional skips and zero failures. It exercised local Review and selection metadata for valid padding and a nonzero tail. It also ran the worker regressions and the four pinned camera samples. [Local tests](../Tests/FrameReviewCoreTests/JPEGHeaderReadTests.swift)
+
+**Linux x86-64.** All 112 native worker tests passed with Swift 6.4.4 and the same worker source fingerprint as macOS. The tests covered a nonzero tail, extra padding, a truncated IIM record, a malformed Photoshop resource, and known competing XMP. They also covered the TIFF, RAW, XMP sidecar and pinned camera fixtures. [Worker tests](../Tests/SlugWorkerTests/SlugWorkerTests.swift)
+
+**Archive qualification.** The private copy of the affected JPEG held 345 bytes of complete IIM records plus one zero byte. The Mac Review store and the disposable Linux worker recovered its two IPTC-only keywords and its XMP headline without a warning. Changing only the padding byte in a second copy produced the IPTC warning and kept the same headline readable. The Linux worker returned both previews and answered a follow-up ping. Both copies matched their pre-test bytes.
+
 ## Legacy JPEG and shared XMP reads · 1 January 2027
 
 **Expected behavior.** Review reads one established JPEG image subject across multiple descriptions. Both platforms use the same namespace lookup for XMP in JPEG, TIFF, RAW and sidecar files. Conflicting subjects or fields are reported as unreadable. The existing writer checks protect the original JPEG. [Review rule](design-reference.md#where-edits-are-saved)
