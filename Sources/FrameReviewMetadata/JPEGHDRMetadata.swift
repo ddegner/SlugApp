@@ -95,7 +95,7 @@ struct JPEGHDRMetadata: Equatable {
         var result: [String: XMLNode] = [:]
         for parent in descriptions.compactMap({ $0 as? XMLElement }) where parent.uri == rdf {
             let properties = (parent.attributes ?? []) + elements(in: parent)
-            for property in properties where property.uri == namespace {
+            for property in properties where property.xmpNamespaceURI == namespace {
                 guard let name = property.localName, result.updateValue(property, forKey: name) == nil else { throw unsupported }
             }
         }
@@ -117,10 +117,10 @@ struct JPEGHDRMetadata: Equatable {
         else { throw unsupported }
         var properties: [String: String] = [:]
         let attributes = (element.attributes ?? []).filter { attribute in
-            !(attribute.uri == rdf && attribute.localName == "parseType" && attribute.stringValue == "Resource")
+            !(attribute.xmpNamespaceURI == rdf && attribute.localName == "parseType" && attribute.stringValue == "Resource")
         }
         for property in attributes + elements(in: element) {
-            guard property.uri == item, let name = property.localName, let value = try text(property),
+            guard property.xmpNamespaceURI == item, let name = property.localName, let value = try text(property),
                   properties.updateValue(value, forKey: name) == nil
             else { throw unsupported }
         }

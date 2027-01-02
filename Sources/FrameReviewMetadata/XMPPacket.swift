@@ -3,6 +3,16 @@ import Foundation
 import FoundationXML
 #endif
 
+extension XMLNode {
+    var xmpNamespaceURI: String? {
+        guard kind == .attribute else { return uri }
+        // Resolve a qualified attribute in its owning element. The default namespace
+        // applies only to elements, and older Linux FoundationXML can crash on an attribute URI lookup.
+        guard let name, name.contains(":") else { return nil }
+        return (parent as? XMLElement)?.resolveNamespace(forName: name)?.stringValue
+    }
+}
+
 package struct XMPProperty {
     package let prefix: String
     package let namespace: String
@@ -140,18 +150,21 @@ package struct XMPPacket {
 
     private let rdf: XMLElement
     private let preservesSupplementalCategoryPositions: Bool
+    private let jpegSubjectPolicy: JPEGSubjectPolicy
     package let namedImageSubject: String?
 
     package enum JPEGSubjectPolicy {
         case ordinary
         case reportUnsupported
         case singleUUID
+        case review
     }
 
     package init(_ bytes: Data?, metadataReaderVersion: ImageMetadataReaderVersion = .current,
          jpegSubjectPolicy: JPEGSubjectPolicy = .ordinary, readingDNG: Bool = false) throws {
         let bytes = bytes ?? Self.empty
         preservesSupplementalCategoryPositions = metadataReaderVersion.preservesSupplementalCategoryPositions
+        self.jpegSubjectPolicy = jpegSubjectPolicy
         guard bytes.count <= Self.maxSize else { throw XMPStoreError.tooLarge }
         // Reject any declared document type before handing the packet to the XML parser.
         // The NUL-insensitive check also detects the marker in UTF-16 and UTF-32 packets.
@@ -185,10 +198,11 @@ package struct XMPPacket {
             throw XMPStoreError.invalidPacket
         }
         let rdfChildren = Self.elements(rdf)
-        let hasOrdinarySubject = rdfChildren.contains { Self.imageSubjectURI($0) == "" }
-        let hasNamedDescription = jpegSubjectPolicy != .ordinary && rdfChildren.contains {
-            !($0.attribute(forLocalName: "about", uri: Self.rdfNamespace)?.stringValue ?? "").isEmpty
+        let imageSubjects = rdfChildren.compactMap {
+            Self.imageSubjectURI($0, recognizesLegacyJPEGAbout: jpegSubjectPolicy != .ordinary)
         }
+        let hasOrdinarySubject = imageSubjects.contains("")
+        let hasNamedDescription = jpegSubjectPolicy != .ordinary && imageSubjects.contains { !$0.isEmpty }
         // DJI identifies its camera packet with a fixed RDF subject. Only the
         // DNG reader may use it. Sidecar and embedding policies stay strict.
         let djiSubject = "DJI Meta Data"
@@ -200,14 +214,19 @@ package struct XMPPacket {
             guard try literal(make) == "DJI", try literal(version)?.isEmpty == false else {
                 throw XMPStoreError.invalidPacket
             }
-        } else if jpegSubjectPolicy == .singleUUID, !hasOrdinarySubject, hasNamedDescription {
-            guard rdfChildren.count == 1, let description = rdfChildren.first,
-                  let soleSubject = Self.imageSubjectURI(description) else {
+        } else if (jpegSubjectPolicy == .singleUUID || jpegSubjectPolicy == .review),
+                  !hasOrdinarySubject, hasNamedDescription {
+            guard let subject = imageSubjects.first, imageSubjects.count == rdfChildren.count,
+                  jpegSubjectPolicy == .review || imageSubjects.count == 1,
+                  imageSubjects.allSatisfy({ $0 == subject }) else {
                 throw XMPStoreError.ambiguousNamedJPEGXMPSubject
             }
-            guard Self.isNamedImageUUID(soleSubject) else { throw XMPStoreError.invalidNamedJPEGXMPSubject }
+            guard Self.isNamedImageUUID(subject) else { throw XMPStoreError.invalidNamedJPEGXMPSubject }
+            if jpegSubjectPolicy == .singleUUID, Self.imageSubjectURI(rdfChildren[0]) != subject {
+                throw XMPStoreError.unsupportedNamedJPEGXMPSubject
+            }
             guard !bytes.contains(0), String(data: bytes, encoding: .utf8) != nil else { throw XMPStoreError.invalidPacket }
-            namedImageSubject = soleSubject
+            namedImageSubject = subject
         } else {
             namedImageSubject = nil
         }
@@ -218,9 +237,18 @@ package struct XMPPacket {
         document.characterEncoding = "UTF-8"
     }
 
+    package static func jpegReviewPacket(
+        _ bytes: Data?, metadataReaderVersion: ImageMetadataReaderVersion = .current
+    ) throws -> Self? {
+        guard let bytes else { return nil }
+        let packet = try Self(bytes, metadataReaderVersion: metadataReaderVersion,
+                              jpegSubjectPolicy: metadataReaderVersion == .current ? .review : .ordinary)
+        return try packet.referencesExtendedJPEGPacket() ? nil : packet
+    }
+
     package func reparsing(_ bytes: Data?, metadataReaderVersion: ImageMetadataReaderVersion) throws -> Self {
         let packet = try Self(bytes, metadataReaderVersion: metadataReaderVersion,
-                              jpegSubjectPolicy: namedImageSubject == nil ? .ordinary : .singleUUID)
+                              jpegSubjectPolicy: jpegSubjectPolicy)
         guard packet.namedImageSubject == namedImageSubject else { throw XMPStoreError.invalidPacket }
         return packet
     }
@@ -681,7 +709,7 @@ package struct XMPPacket {
     private func referencesProperty(_ name: String, namespace: String) throws -> Bool {
         let property = "*[local-name()='\(name)']"
         return try document.nodes(forXPath: "//\(property) | //@\(property)").contains {
-            $0.uri == namespace
+            $0.xmpNamespaceURI == namespace
         }
     }
 
@@ -773,14 +801,20 @@ package struct XMPPacket {
     }
 
     private var subjects: [XMLElement] {
-        Self.elements(rdf).filter { Self.imageSubjectURI($0) == (namedImageSubject ?? "") }
+        Self.elements(rdf).filter {
+            Self.imageSubjectURI($0, recognizesLegacyJPEGAbout: jpegSubjectPolicy != .ordinary) == (namedImageSubject ?? "")
+        }
     }
 
-    private static func imageSubjectURI(_ node: XMLElement) -> String? {
+    private static func imageSubjectURI(_ node: XMLElement, recognizesLegacyJPEGAbout: Bool = false) -> String? {
         guard matches(node, name: "Description", uri: rdfNamespace),
               node.attribute(forLocalName: "nodeID", uri: rdfNamespace) == nil,
               node.attribute(forLocalName: "ID", uri: rdfNamespace) == nil else { return nil }
-        return node.attribute(forLocalName: "about", uri: rdfNamespace)?.stringValue ?? ""
+        if let subject = node.attribute(forLocalName: "about", uri: rdfNamespace)?.stringValue { return subject }
+        if recognizesLegacyJPEGAbout, let about = node.attributes?.first(where: { $0.name == "about" }) {
+            return about.stringValue
+        }
+        return ""
     }
 
     private static func isNamedImageUUID(_ value: String) -> Bool {
@@ -792,7 +826,7 @@ package struct XMPPacket {
     }
 
     private static func matches(_ node: XMLNode, name: String, uri: String) -> Bool {
-        node.localName == name && node.uri == uri
+        node.localName == name && node.xmpNamespaceURI == uri
     }
 
     package static func isXMLCharacter(_ scalar: Unicode.Scalar) -> Bool {
@@ -807,7 +841,7 @@ package struct XMPPacket {
         var candidates: Set<IPTCField> = []
         for subject in subjects {
             for node in (subject.attributes ?? []) + Self.elements(subject) {
-                if let uri = node.uri, let name = node.localName, let fields = Self.editorialFieldsByRoot[uri]?[name] {
+                if let uri = node.xmpNamespaceURI, let name = node.localName, let fields = Self.editorialFieldsByRoot[uri]?[name] {
                     candidates.formUnion(fields)
                 }
             }
@@ -1193,11 +1227,11 @@ package struct XMPPacket {
         let attributes = element.attributes ?? []
         guard children.isEmpty, (element.stringValue ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               attributes.allSatisfy({ attribute in
-                  if attribute.uri == Self.rdfNamespace { return attribute.localName == "ID" }
-                  return attribute.uri != nil
+                  if attribute.xmpNamespaceURI == Self.rdfNamespace { return attribute.localName == "ID" }
+                  return attribute.xmpNamespaceURI != nil
               }) else { throw key.unsupported }
         let description = rdfElement("Description")
-        for attribute in attributes where attribute.uri != Self.xmlNamespace && attribute.uri != Self.rdfNamespace {
+        for attribute in attributes where attribute.xmpNamespaceURI != Self.xmlNamespace && attribute.xmpNamespaceURI != Self.rdfNamespace {
             attribute.detach()
             description.addAttribute(attribute)
         }

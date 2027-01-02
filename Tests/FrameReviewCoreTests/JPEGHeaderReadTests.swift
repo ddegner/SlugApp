@@ -18,6 +18,43 @@ struct JPEGHeaderReadTests {
         }
     }
 
+    @Test(arguments: ["about", "rdf:about"])
+    func localReviewReadsOneLegacyJPEGSubjectAcrossDescriptions(_ about: String) async throws {
+        let folder = testTemporaryDirectory.appendingPathComponent("FrameReviewLegacyJPEG-\(UUID())")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let subject = "uuid:8a412e0d-8812-4f58-b232-23048d4cd4b1"
+        let xmp = Data("""
+            <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"
+                     xmlns:x="http://ns.adobe.com/xap/1.0/" xmlns:p="http://ns.adobe.com/photoshop/1.0/"
+                     xmlns:dc="http://purl.org/dc/elements/1.1/">
+              <rdf:Description \(about)="\(subject)" x:Rating="4"/>
+              <rdf:Description \(about)="\(subject)" p:Credit="Photo desk">
+                <dc:description><rdf:Alt><rdf:li xml:lang="x-default">Portfolio caption</rdf:li></rdf:Alt></dc:description>
+                <dc:creator><rdf:Seq><rdf:li>First</rdf:li><rdf:li>Second</rdf:li></rdf:Seq></dc:creator>
+              </rdf:Description>
+            </rdf:RDF>
+            """.utf8)
+        let jpeg = try JPEGTestFixture.inserting([JPEGTestFixture.xmpSegment(xmp)], in: baselineJPEG())
+        let url = folder.appendingPathComponent("Portfolio.jpg")
+        try jpeg.write(to: url)
+        let image = try #require(PhotoFile(url: url, kind: .raster))
+        let capture = PhotoCapture(id: url.path, files: [image], directory: folder,
+                                   storageStem: "Portfolio", hasAmbiguousCompanions: false)
+        let store = XMPStore()
+        for order in [MetadataReadOrder.default, .jpegSidecarRAW] {
+            let review = try await store.readReviewMetadata(for: capture, readOrder: order)
+            #expect(review.values.caption == "Portfolio caption")
+            #expect(review.values.credit == "Photo desk")
+            #expect(review.values.rating == 4)
+        }
+        let marks = try await store.readReviewMarks(for: [capture])
+        #expect((marks.first ?? nil)?.rating == 4)
+        let editorial = try await store.readEditorialMetadataSnapshot(for: capture)
+        #expect(editorial.creators == ["First", "Second"])
+        #expect(try Data(contentsOf: url) == jpeg)
+    }
+
     @Test func readsAndRewritesAnEightBitExtendedSequentialJPEG() throws {
         try withDirectory { directory in
             let source = try JPEGTestFixture.inserting([exifSegment(), JPEGTestFixture.xmpSegment(packet)], in: baselineJPEG())

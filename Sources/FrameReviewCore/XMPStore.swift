@@ -670,7 +670,10 @@ public actor XMPStore {
     ) throws -> (packet: XMPPacket, snapshot: XMPSnapshot) {
         let embedded = try readEmbeddedReviewProjection(image, metadataReaderVersion: version, inheriting: inheriting)
         var packet = try reviewPacket(image, allowingOpaqueCompanion: inheriting == nil) {
-            try embedded.tiffPacket ?? storedImagePacket(image, version: version)
+            if inheriting == nil, JPEGXMPLayout.hasJPEGExtension(image) {
+                return try readStoredJPEGEditorial(image, version: version, forReview: true).packet
+            }
+            return try embedded.tiffPacket ?? storedImagePacket(image, version: version)
         }
         if packet == nil, !JPEGXMPLayout.hasJPEGExtension(image),
            BMFFCaptureMetadata(image: image, version: version) == nil,
@@ -809,7 +812,7 @@ public actor XMPStore {
             } else if isJPEG {
                 packet = try Self.reviewPacket(image) {
                     let bytes = try JPEGXMPLayout.readHeaderPacket(image, version: jpegVersion)
-                    return try Self.standardJPEGPacket(bytes, metadataReaderVersion: metadataReaderVersion)
+                    return try XMPPacket.jpegReviewPacket(bytes, metadataReaderVersion: metadataReaderVersion)
                 }
             } else if Self.usesStoredTIFFReviewLabels(image.pathExtension.lowercased()) {
                 packet = try tiffPacket ?? Self.storedImagePacket(image, version: metadataReaderVersion)
@@ -934,7 +937,7 @@ public actor XMPStore {
     ) throws -> XMPPacket? {
         guard let data else { return nil }
         let packet = try XMPPacket(data, metadataReaderVersion: metadataReaderVersion,
-                                   jpegSubjectPolicy: MetadataRenderer.readsNamedJPEGSubjects(metadataReaderVersion) ? .singleUUID : .ordinary)
+                                   jpegSubjectPolicy: MetadataRenderer.jpegEmbeddingSubjectPolicy(metadataReaderVersion))
         guard try !packet.referencesExtendedJPEGPacket() else { return nil }
         return packet
     }
@@ -964,14 +967,15 @@ public actor XMPStore {
     }
 
     private static func readStoredJPEGEditorial(
-        _ image: URL, version: ImageMetadataReaderVersion = .current
+        _ image: URL, version: ImageMetadataReaderVersion = .current, forReview: Bool = false
     ) throws -> (header: JPEGXMPLayout.HeaderMetadata, packet: XMPPacket?) {
         guard let header = try readJPEGEditorialHeader(
             image, version: version, preservesSupplementalCategoryPositions: true, requiresUnambiguousMetadata: true
         ), !header.hasUnreadableLegacyMetadata, header.legacyUnreadableDatasets.isEmpty else {
             throw XMPStoreError.unsupportedJPEG
         }
-        let packet = try standardJPEGPacket(header.packet, metadataReaderVersion: version)
+        let packet = try forReview ? XMPPacket.jpegReviewPacket(header.packet, metadataReaderVersion: version)
+                                   : standardJPEGPacket(header.packet, metadataReaderVersion: version)
         if header.packet != nil, packet == nil { throw XMPStoreError.unsupportedJPEG }
         return (header, packet)
     }
@@ -1038,7 +1042,7 @@ public actor XMPStore {
         if JPEGXMPLayout.hasJPEGExtension(image) {
             nativeImage = NativeReviewImage(image)
             guard nativeImage.source != nil else { throw XMPStoreError.invalidLocation }
-            let stored = try readStoredJPEGEditorial(image)
+            let stored = try readStoredJPEGEditorial(image, forReview: true)
             jpeg = stored
             values = try readAuthoritativeJPEGValues(
                 stored.header, packet: stored.packet, nativeImage: nativeImage, metadataReaderVersion: .current, inheriting: nil
@@ -1304,7 +1308,19 @@ public actor XMPStore {
         if requiresReadablePacket, JPEGXMPLayout.hasJPEGExtension(image), jpegHeader == nil {
             throw XMPStoreError.unsupportedJPEG
         }
-        let packet = try? standardJPEGPacket(jpegHeader?.packet, metadataReaderVersion: metadataReaderVersion)
+        let packet: XMPPacket?
+        if requiresReadablePacket || inheriting != nil {
+            packet = try? standardJPEGPacket(jpegHeader?.packet, metadataReaderVersion: metadataReaderVersion)
+        } else {
+            do {
+                packet = try XMPPacket.jpegReviewPacket(jpegHeader?.packet, metadataReaderVersion: metadataReaderVersion)
+            } catch let error as XMPStoreError
+                where error == .ambiguousNamedJPEGXMPSubject || error == .invalidNamedJPEGXMPSubject {
+                throw error
+            } catch {
+                packet = nil
+            }
+        }
         if metadataReaderVersion.usesAuthoritativeJPEGFields, let jpegHeader {
             return try readAuthoritativeJPEGValues(jpegHeader, packet: packet, nativeImage: native,
                                                    metadataReaderVersion: metadataReaderVersion, inheriting: inheriting)

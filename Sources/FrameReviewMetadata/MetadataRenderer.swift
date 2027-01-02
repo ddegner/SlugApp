@@ -185,8 +185,9 @@ package enum MetadataRenderer {
         return (data, packet, layout)
     }
 
-    package static func readsNamedJPEGSubjects(_ version: ImageMetadataReaderVersion) -> Bool {
+    package static func jpegEmbeddingSubjectPolicy(_ version: ImageMetadataReaderVersion) -> XMPPacket.JPEGSubjectPolicy {
         version == .current && JPEGXMPLayout.QualifiedWrites.enabled.contains(.namedFixedPositionMPF)
+            ? .singleUUID : .reportUnsupported
     }
 
     package static func replacingFirstJPEGCreator(_ change: XMPChange<String>, in authors: [String]) throws -> [String]? {
@@ -207,7 +208,7 @@ package enum MetadataRenderer {
         let packet: XMPPacket
         let subjectPolicy: XMPPacket.JPEGSubjectPolicy
         if case .jpeg = layout {
-            subjectPolicy = MetadataRenderer.readsNamedJPEGSubjects(readerVersion) ? .singleUUID : .reportUnsupported
+            subjectPolicy = jpegEmbeddingSubjectPolicy(readerVersion)
         } else {
             subjectPolicy = .ordinary
         }

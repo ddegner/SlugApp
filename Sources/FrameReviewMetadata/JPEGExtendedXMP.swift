@@ -119,7 +119,7 @@ package enum JPEGExtendedXMP {
 
     private static func links(in packet: XMPPacket) throws -> [XMLNode] {
         try packet.extendedLinks()
-            .filter { $0.uri == linkNamespace }
+            .filter { $0.xmpNamespaceURI == linkNamespace }
     }
 
     private struct Chunk {
@@ -150,7 +150,7 @@ package enum JPEGExtendedXMP {
         let local: String
 
         init(_ node: XMLNode) {
-            uri = node.uri ?? ""
+            uri = node.xmpNamespaceURI ?? ""
             local = node.localName ?? node.name ?? ""
         }
 
@@ -190,7 +190,7 @@ package enum JPEGExtendedXMP {
         var result: [Property: Value] = [:]
         for node in try descriptions(in: packet) {
             let subject = node.attribute(forLocalName: "about", uri: rdf)?.stringValue ?? ""
-            let attributes = (node.attributes ?? []).filter { $0.uri != rdf }
+            let attributes = (node.attributes ?? []).filter { $0.xmpNamespaceURI != rdf }
             for attribute in attributes {
                 let name = Name(attribute)
                 if name.uri == linkNamespace, name.local == "HasExtendedXMP" { continue }

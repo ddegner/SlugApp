@@ -63,12 +63,18 @@ extension DirectoryReading {
             guard let header = try JPEGXMPLayout.readHeaderMetadata(input, includesAllLegacyFields: true,
                 usesAuthoritativeLegacyFields: true, preservesSupplementalCategoryPositions: true,
                 requiresUnambiguousMetadata: true) else { return nil }
-            if importing, header.hasUnreadableLegacyMetadata || !header.legacyUnreadableDatasets.isEmpty {
-                throw XMPStoreError.unsupportedJPEG
+            if importing {
+                guard !header.hasUnreadableLegacyMetadata, header.legacyUnreadableDatasets.isEmpty else {
+                    throw XMPStoreError.unsupportedJPEG
+                }
+                packet = try XMPPacket(header.packet, jpegSubjectPolicy: MetadataRenderer.jpegEmbeddingSubjectPolicy(.current))
+                if try packet.referencesExtendedJPEGPacket() { return nil }
+            } else if let bytes = header.packet {
+                guard let review = try XMPPacket.jpegReviewPacket(bytes) else { return nil }
+                packet = review
+            } else {
+                packet = try XMPPacket(nil)
             }
-            packet = try XMPPacket(header.packet, jpegSubjectPolicy:
-                MetadataRenderer.readsNamedJPEGSubjects(.current) ? .singleUUID : .ordinary)
-            if try packet.referencesExtendedJPEGPacket() { return nil }
             legacy = header.legacy
             byline = header.legacyCreators
         }

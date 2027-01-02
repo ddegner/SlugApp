@@ -133,6 +133,103 @@ final class SlugWorkerTests: XCTestCase {
         return bytes
     }
 
+    private func jpegWithXMP(_ packet: Data) -> Data {
+        let payload = Data("http://ns.adobe.com/xap/1.0/\0".utf8) + packet
+        let length = UInt16(payload.count + 2)
+        let header: [UInt8] = [0xFF, 0xE1, UInt8(length >> 8), UInt8(truncatingIfNeeded: length)]
+        return Data(jpeg.prefix(2)) + Data(header) + payload + jpeg.dropFirst(2)
+    }
+
+    func testLegacyJPEGReviewReadsOneSubjectAcrossDescriptions() throws {
+        let uuid = "uuid:8a412e0d-8812-4f58-b232-23048d4cd4b1"
+        func packet(about: String, secondSubject: String, secondRating: String = "") -> Data {
+            Data("""
+                <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"
+                         xmlns:x="http://ns.adobe.com/xap/1.0/" xmlns:p="http://ns.adobe.com/photoshop/1.0/"
+                         xmlns:dc="http://purl.org/dc/elements/1.1/">
+                  <rdf:Description \(about)="\(uuid)" x:Rating="4"/>
+                  <rdf:Description \(about)="\(secondSubject)" p:Credit="Photo desk" \(secondRating)>
+                    <dc:description><rdf:Alt><rdf:li xml:lang="x-default">Portfolio caption</rdf:li></rdf:Alt></dc:description>
+                    <dc:creator><rdf:Seq><rdf:li>First</rdf:li><rdf:li>Second</rdf:li></rdf:Seq></dc:creator>
+                  </rdf:Description>
+                </rdf:RDF>
+                """.utf8)
+        }
+        try fixture { folder, _, worker in
+            let inputs = [
+                "Legacy.jpg": jpegWithXMP(packet(about: "about", secondSubject: uuid)),
+                "Qualified.jpg": jpegWithXMP(packet(about: "rdf:about", secondSubject: uuid)),
+                "Ambiguous.jpg": jpegWithXMP(packet(about: "rdf:about", secondSubject: "urn:\(uuid)")),
+                "CompetingRating.jpg": jpegWithXMP(packet(about: "rdf:about", secondSubject: uuid, secondRating: "x:Rating='2'")),
+                "Ordinary.jpg": jpegWithXMP(seed),
+            ]
+            for (name, data) in inputs { try data.write(to: folder.appendingPathComponent(name)) }
+            let photos = try listing(worker).photos
+            let ids = photos.map(\.id)
+            guard case .previews(let images) = try worker.execute(.previews(ids: ids, size: 384)),
+                  case .fields(let fields) = try worker.execute(.fields(ids: ids, order: order)),
+                  case .fields(let marks) = try worker.execute(.marks(ids: ids, order: order)) else {
+                return XCTFail("Expected previews and metadata from the same session")
+            }
+            XCTAssertEqual(Set(images.keys), Set(ids))
+            for name in ["Legacy.jpg", "Qualified.jpg"] {
+                let id = try XCTUnwrap(photos.first { $0.name == name }?.id)
+                XCTAssertNil(fields[id]?.problem)
+                XCTAssertEqual(fields[id]?.values.caption, "Portfolio caption")
+                XCTAssertEqual(fields[id]?.values.credit, "Photo desk")
+                XCTAssertEqual(fields[id]?.creators, ["First", "Second"])
+                XCTAssertEqual(marks[id]?.values.rating, 4)
+                let original = try XCTUnwrap(inputs[name])
+                XCTAssertThrowsError(try MetadataRenderer.parse(original, fileExtension: "jpg", kind: .jpeg,
+                    readerVersion: .current, checksManifestReferences: true))
+                XCTAssertEqual(try Data(contentsOf: folder.appendingPathComponent(name)), original)
+            }
+            let ambiguous = try XCTUnwrap(photos.first { $0.name == "Ambiguous.jpg" }?.id)
+            XCTAssertNotNil(fields[ambiguous]?.problem)
+            XCTAssertNil(fields[ambiguous]?.values.credit)
+            XCTAssertTrue(marks[ambiguous]?.unreadable?.contains(.rating) == true)
+            let competingRating = try XCTUnwrap(photos.first { $0.name == "CompetingRating.jpg" }?.id)
+            XCTAssertNotNil(fields[competingRating]?.problem)
+            XCTAssertEqual(fields[competingRating]?.values.credit, "Photo desk")
+            XCTAssertNil(marks[competingRating]?.values.rating)
+            XCTAssertTrue(marks[competingRating]?.unreadable?.contains(.rating) == true)
+            let ordinary = try XCTUnwrap(photos.first { $0.name == "Ordinary.jpg" }?.id)
+            XCTAssertEqual(fields[ordinary]?.values.credit, "Untouched")
+        }
+    }
+
+    func testSharedXMPNamespacesInTIFFRAWAndSidecarReview() throws {
+        let packet = Data("""
+            <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"
+                     xmlns:desk="http://ns.adobe.com/photoshop/1.0/" xmlns:x="http://ns.adobe.com/xap/1.0/"
+                     xmlns:dc="http://purl.org/dc/elements/1.1/">
+              <rdf:Description rdf:about="" xmlns="http://ns.adobe.com/photoshop/1.0/"
+                               Credit="Unqualified credit" desk:Credit="Archive desk" Rating="1" x:Rating="4">
+                <dc:description><rdf:Alt><rdf:li xml:lang="x-default">Known caption</rdf:li></rdf:Alt></dc:description>
+              </rdf:Description>
+            </rdf:RDF>
+            """.utf8)
+        try fixture { folder, _, worker in
+            let inputs = ["Frame.tif": cameraHeader(packet), "Camera.ARW": cameraHeader(packet),
+                          "Sidecar.jpg": jpeg, "Sidecar.jpg.xmp": packet]
+            for (name, data) in inputs { try data.write(to: folder.appendingPathComponent(name)) }
+            let photos = try listing(worker).photos
+            XCTAssertEqual(Set(photos.map(\.name)), Set(["Frame.tif", "Camera.ARW", "Sidecar.jpg"]))
+            let ids = photos.map(\.id)
+            guard case .fields(let fields) = try worker.execute(.fields(ids: ids, order: order)),
+                  case .fields(let marks) = try worker.execute(.marks(ids: ids, order: order)) else {
+                return XCTFail("Expected readable XMP from each format")
+            }
+            for photo in photos {
+                XCTAssertNil(fields[photo.id]?.problem, photo.name)
+                XCTAssertEqual(fields[photo.id]?.values.credit, "Archive desk", photo.name)
+                XCTAssertEqual(fields[photo.id]?.values.caption, "Known caption", photo.name)
+                XCTAssertEqual(marks[photo.id]?.values.rating, 4, photo.name)
+            }
+            for (name, data) in inputs { XCTAssertEqual(try Data(contentsOf: folder.appendingPathComponent(name)), data) }
+        }
+    }
+
     func testCropUsesTheImageSubjectAcrossXMPSpellings() throws {
         func crop(_ attributes: String, _ children: String = "") throws -> Bool? {
             try XMPPacket(Data("""
